@@ -10,8 +10,8 @@
 
 | 资产 | 内容 | 还原位置 |
 |---|---|---|
-| 8 个 `QWRT原版XG2010G*.itb` | v1–v12 历史固件（含 v8-BAD 坏版警示不动） | `08-历史固件-v1-v12/` |
-| 2 个 `QWRT原版XG2010G*v13 / *pwrt2010gv1.itb` | v13 最终版、pwrt2010gv1 | `09-过渡版固件-v13-pwrt2010gv1/` |
+| 8 个 `QWRT.XG2010G*.itb` | v1–v12 历史固件（含 v8-BAD 坏版警示不动） | `08-历史固件-v1-v12/` |
+| 2 个 `QWRT.XG2010G*v13 / *pwrt2010gv1.itb` | v13 最终版、pwrt2010gv1 | `09-过渡版固件-v13-pwrt2010gv1/` |
 | `extras-binary-assets-20261221.tar.gz` | 64 个小二进制：39 png、6 lmo、5 ko、7 字体（woff2/woff/ttf/otf）、2 ico、1 webp、1 gif、1 eot、`en7581_npu_rv32.bin` | 解压到仓库根目录（`tar xzf … -C .`）即恢复原路径 |
 | `ASSETS-SHA256SUMS.txt`（git 内） | 上述 11 个资产的 SHA-256 | 校验：`sha256sum -c ASSETS-SHA256SUMS.txt`（先下载资产到同一目录） |
 
@@ -19,3 +19,5 @@
 
 `08/09` 的 `ASSETS-MD5SUMS.txt` / `ASSETS-SHA256SUMS.txt` 是历史固件的校验清单：下载对应 itb 到该目录后执行 `md5sum -c ASSETS-MD5SUMS.txt`。
 `07-关键运行件/MD5-关键运行件.txt` 保留为可读哈希表（含大小/说明）；`scripts/check_cleanroom.sh` gate 1 会阻止任何二进制再次进入 git。
+
+**资产名说明**：GitHub Releases 会把上传文件名里的中文「原版」规范为 `.`，因此 10 个 itb 资产名为 `QWRT.XG2010G…itb`；本仓库清单（`ASSETS-SHA256SUMS.txt`、`08/09` 的 `ASSETS-*SUMS.txt`）与 README 均按资产名书写，下载后直接 `sha256sum -c` / `md5sum -c` 即可。
