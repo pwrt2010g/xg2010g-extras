@@ -1,0 +1,68 @@
+SPDX-License-Identifier: CC-BY-SA-4.0
+QWRT XG2010G 20261220-ff201fe4（v16）构建与验签记录
+====================================================
+日期：2026-12-20（GMT+8）
+基线：v15 / 20261218-ff201fe3（rootfs-tree 与 v15 解压版逐文件比对仅 status.js 不同；rootfs-tree 已含新版 de4ae996）
+
+一、改动
+- www/luci-static/resources/view/airoha_npu/status.js：
+  v15 rootfs 内 28,668 B md5 4fa3d644434932651db73d005c1f6f28 → v16 29,418 B 644 md5 de4ae9964c43c144bb2735443988dcca
+  （新增「硬件加速连接占比」行 wb-npu-hwconn / wbHwConnPct / wbHwConnTitle；保留原「硬件加速包数占比」行 wb-npu-pkts）
+- 版本标识 4 文件 20261218-ff201fe3 → 20261220-ff201fe4：
+  etc/openwrt_version 18B f858fbc70e51249da5c15dd6aecaa99d
+  etc/openwrt_release 241B 77595d11280f7991bbf3ad1ab7b6f485
+  usr/lib/os-release 766B 6dd8583499ac513b4b1ad80ac0881cad（etc/os-release 符号链接 -> ../usr/lib/os-release 保持）
+  etc/banner 447B b12c3948a927790a3ed1980616a62a21
+  （均保持 664 权限，与 v15 一致）
+- 内核/DTB/模块/补丁：全部复用 v15，未重编、未改动。
+  Image-v15.bin 14,088,200B md5 a271971c7dcf64e0ee33dcafe50d476d
+  kernel-v15.gz 5,674,821B md5 661817d3368d365d47f23cb77258afff（zopfli）
+  new_at_v7a.dtb 32,482B md5 f8a5a3cdd8e99426ef206455435857da
+
+二、打包
+- mksquashfs4（zwrt-pack:bookworm 容器，/tmp/kwork 挂载 /kwork）：
+  mksquashfs4 /kwork/rootfs-tree /kwork/rootfs-20261220-ff201fe4.bin -noappend -comp xz -b 1048576 -no-xattrs -all-root -processors 10 -p "/dev/console c 600 0 0 5 1"
+  产物 42,086,400B md5 c034ccaf54f9fc92e361e83b7c9f8391 sha256 db3f539664566e228c3cf80193c1b54068f39ef04ce6463b0dcfff6b7684cd03
+- unsquashfs4 -ll 与 v15 逐条比对（awk 取权限/属主/大小/路径）：3884 条，仅 status.js 大小 28668→29418 一处差异。
+- FIT：qwrt-20261220-ff201fe4.its（md5 917ce40dde45fe68c0e60a27cd0c9871，改 desc/rootfs 文件名为 fe4）
+  元数据：curmeta-20261220-ff201fe4.json（md5 64d2e8339585cb0be1c649adf328ba63，version/revision fe4，config-epoch 仍 3）
+  mkimage -E -B 0x1000 -f qwrt-20261220-ff201fe4.its <itb>（zwrt-pack 容器）
+  fwtool -I curmeta-20261220-ff201fe4.json <itb>（zwrt-musl:alpine 容器，rc=0）
+  产物 47,801,484B（755）md5 ebc5a08d73b7e9418aa5c7946d666f10 sha256 4e81ef10c63e7cf4e7457f52efe7a2fb4d11939a29d090d91773a572b580c038
+  FIT crc32 kernel 9658cb55 / dtb 5aa7b94a / rootfs 39579589（rootfs sha1 cca63fedce11f5982a7c406b4ed23799b27a02d6）；hsqs 偏移 5,713,920
+
+三、校验
+- fwtool -i meta-extract-v16.json → cmp curmeta-20261220-ff201fe4.json 一致（META_CMP_OK）
+- 内嵌 kernel（偏移 4096，5,674,821B）md5 与 kernel-v15.gz 相同；crc32 9658cb55
+- 内嵌 rootfs（偏移 5,713,920，42,086,400B）md5 与 rootfs-20261220-ff201fe4.bin 相同；crc32 39579589
+- 上传现机 /tmp/fw-fe4.itb（scp，48MB）：路由器 md5sum = ebc5a08d73b7e9418aa5c7946d666f10
+- 现机（运行 20261218-ff201fe3）：sysupgrade -T /tmp/fw-fe4.itb → Signature check OK，rc=0
+- （v16 第一版/验签阶段：当时未刷机，现机仍运行 v15；v16b 重打后同样上传并 `sysupgrade -T` → Signature check OK，随后已执行空白刷机，结果见第五节）
+
+
+四、v16b 增补（2026-12-20 02:37，同版本 fe4 重打：加入完整时区名显示）
+- etc/uci-defaults/99-default-settings-chinese：uci 默认增加 set system.@system[0].clock_timestyle="1"（CST-8/Asia/Shanghai 原本已有），1,571→1,615B md5 b016839ef247a6b4caacc41002d2674a。
+- www/luci-static/resources/view/status/include/10_system.js：Local Time 改用 wbClockFmt()（5,103→5,681B md5 c11418a31385795b937773019a048095）。
+- www/luci-static/resources/view/system/system.js：formatTime() 同样 wbClockFmt()（7,569→8,146B md5 ed99ce2d9b7ed5e61ed2555038c1abc6）。
+- 效果（node Intl 实测 zh_CN）：勾选 → `2026年12月20日 10:13:59 中国标准时间 (Asia/Shanghai, GMT+8)`；取消 → `... GMT+8`。
+- 重打 rootfs 42,086,400B md5 c034ccaf54f9fc92e361e83b7c9f8391 sha256 db3f5396…（3884 条；对 v15 差异 8 文件）；
+  重打 itb 47,801,484B md5 ebc5a08d73b7e9418aa5c7946d666f10 sha256 4e81ef10…；hsqs@5,713,920；FIT crc32 kernel 9658cb55/dtb 5aa7b94a/rootfs 39579589；
+  内嵌逐字节一致、fwtool meta cmp OK。
+
+五、空白刷机与现机验证（2026-12-20 02:30–02:50）
+- 刷机前：v16b itb 上传 /tmp/fw-fe4.itb（md5 ebc5a08d73b7e9418aa5c7946d666f10），sysupgrade -T → Signature check OK（rc=0）。
+- 执行：nohup sysupgrade -n /tmp/fw-fe4.itb &（空白刷入，不保留配置；刷前原配置已备份）；约 16 分钟后路由器上线。
+- 版本：cat /etc/openwrt_version → 20261220-ff201fe4；uname -v → #6 SMP Fri Dec 18 11:30:48 UTC 2026（内核复用 v15，逐字节相同）。
+- /rom 关键文件与构建产出一致（md5）：
+  www/luci-static/resources/view/airoha_npu/status.js → de4ae9964c43c144bb2735443988dcca
+  www/luci-static/resources/view/status/include/10_system.js → c11418a31385795b937773019a048095
+  www/luci-static/resources/view/system/system.js → ed99ce2d9b7ed5e61ed2555038c1abc6
+  etc/uci-defaults/99-default-settings-chinese → b016839ef247a6b4caacc41002d2674a
+- uci show system（空白默认）：timezone='CST-8'，zonename='Asia/Shanghai'，clock_timestyle='1'（完整时区名默认开）。
+- 自检：sh /tmp/check.sh（check-20261220-ff201fe4-on-router.sh，67 项）→ RESULT: PASS=65 FAIL=0（另 2 项 INFO 提示，不计失败）。
+- 配置导入：/etc/config/pon（5b347ec4a55cda4f8af5392ef3b905fb，LOID …******，epon-10g-10g）、/etc/config/network（8af7e00e0d84d8c048e7c34fff958b56，pon0.816 + macvlan×2 + 三路 PPPoE），chmod 600；/etc/init.d/pon restart + /etc/init.d/network restart。
+- 拨号：pppoe-wan 198.51.100.10 / pppoe-wan1 198.51.100.1 / pppoe-wan2 198.51.100.14，均带 IPv6；mwan3 6 个接口 online；ping 223.5.5.5 正常（~4 ms）。
+- PON：ponctl status → active/configured epon-10g-10g、lifecycle operational、mpcp_state registered、LLID 23、optical_signal 1、rx_power_dbm -21.08；ponledd 日志 optical OK -> hole A green solid。
+- 超频恢复：/etc/airoha-oc.conf 刷后被重置为 1200 → 恢复 GOVERNOR=performance / MAX_FREQ=1200000 / OC_MHZ=1400（md5 5d2de23fcdf3b1b4396a8e443a8b86b0），/etc/init.d/airoha-overclock restart；airoha-oc-guard.sh status → PLL 实际 1400 MHz、CPU 64°C；S99/K10 自启链接在。
+- 硬件加速与守护：/etc/config/firewall flow_offloading=1、flow_offloading_hw=1；conntrack 有 [HW_OFFLOAD] 条目（9）；pse-buffer-guard.sh、ponledd 运行中；lan1 10000Mb/s、lan2 2500Mb/s、lan4 1000Mb/s UP（lan3 未接线）。
+- 备注：导入配置后的 pon/network restart 期间出现短暂网口不通 / PON 红灯；用户重启路由器后复核全部正常（瞬态，非故障）。

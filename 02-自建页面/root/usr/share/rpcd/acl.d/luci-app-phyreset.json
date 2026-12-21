@@ -1,0 +1,15 @@
+{
+	"luci-app-phyreset": {
+		"description": "Grant access to LAN port PHY reset (lan1-lan4 down/up) and carrier_changes counter clear",
+		"read": {
+			"ubus": {
+				"luci.phyreset": [ "getPorts" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.phyreset": [ "reloadPort", "clearCounters" ]
+			}
+		}
+	}
+}

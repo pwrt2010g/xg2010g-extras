@@ -1,0 +1,48 @@
+SPDX-License-Identifier: CC-BY-SA-4.0
+v21（20261221-ff201fe9）997-A 桥接 TTL 实测报告
+================================================
+时间：2026-12-21 04:24–04:32（GMT+8）
+现机：192.168.0.1，QWRT 20261221-ff201fe9，内核 6.18.60 #10 SMP；nf_flow_table.ko 932256a6ce815d78b14941f461cbd18a
+拓扑：Mac en7 192.168.0.100 直连 QWRT lan2；Archer GE800 WAN 192.168.0.128 接 lan1；
+      lan3 = ZTE 192.168.0.141（00:00:5e:00:53:06）；lan4 = ImmortalWrt 192.168.0.249（00:00:5e:00:53:05）；
+      另 WiFi 路径：Mac en0 192.168.1.151（Archer LAN/WiFi）→ Archer NAT 源 .128 → QWRT lan1
+方法：Mac 发 UDP 到对端关闭端口；对端 ICMP port unreachable / ICMPv6 port unreachable 会引用原包 IP 头，
+      引用里的 TTL/hop_limit 就是目的端实际收到的值（v20 同法测得 63）；路由器同时 tcpdump lan1..4 / pppoe-wan；
+      卸载判定：tcpdump 后续包消失 + ppe/bind 出现 BND + conntrack [HW_OFFLOAD]。
+
+一、有线 192.168.0.100 → 192.168.0.249:9999（100 包 @10ms，lan2 入 lan4 出）
+  - lan4 出口：前 3 包 ttl 64（软件路径；第 1 包普通桥，第 2/3 包软件 flow offload），第 4 包起 tcpdump 抓不到（已进 PPE）
+  - ICMP port unreachable（.249 → .100）引用内层 ttl 全部 64（v20 为 63）
+  - PPE：`BND IPv4 5T orig=192.168.0.100:60251->192.168.0.249:9999 eth=00:00:5e:00:53:01->00:00:5e:00:53:05
+    vlan=0,0 ib1=600000ce ib2=0003e624`
+    → bit24（AIROHA_FOE_IB1_BIND_TTL=0x01000000）已清（v20 同型表项 0x61…）；typedef STATE=2(BIND)/IPv4 5T
+  - conntrack：`[HW_OFFLOAD] mark=16128`
+  - 对照另一条 200 包 @10ms 流：`ib1=600000ce` 同型，慢路径 packets=3 bytes=264，[HW_OFFLOAD]
+
+二、有线 192.168.0.100 → 192.168.0.141:9987（10 包 @250ms，lan2 入 lan3 出）
+  - lan2 入 ttl 64；ICMP port unreachable 引用内层 ttl 全部 64（v20 为 63）
+
+三、IPv6 en7 → 192.168.0.249 链路本地（fe80::5a92:4ff:fea1:581a:9985，60 包 @10ms）
+  - lan4 出口 hlim 64（软件）；ICMPv6 destination unreachable 引用 hlim 全部 64（v20 为 63）
+  - PPE：`BND IPv6 5T orig=fe80::804:8736:212d:27cd:53287->fe80::5a92:4ff:fea1:581a:9985
+    eth=00:00:5e:00:53:01->00:00:5e:00:53:05 smac=6 ib1=6a0000e4 ib2=0003e624`
+    → bit24 已清
+  - conntrack：`[HW_OFFLOAD] mark=0`，慢路径 packets=3 bytes=324
+
+四、WiFi 路径（en0→Archer NAT 源 .128:55460→lan1→lan4，20 包 @20ms）
+  - lan1 入 ttl 63（Archer 路由/NAT 已减 1）；lan4 出 ttl 63（v20 为 62）；ICMP 引用内层 ttl 63
+  - PPE：`BND IPv4 5T orig=192.168.0.128:55460->192.168.0.249:9996
+    eth=00:00:5e:00:53:08->00:00:5e:00:53:05 ib1=6000011a`
+    → bit24 已清；conntrack `[HW_OFFLOAD] mark=16128`
+
+五、路由流对照（必须仍减 1）
+  - .100 → 223.5.5.5:9998 经 pppoe-wan1：出口 ttl 63（64→63），正常
+  - 2 层 VLAN 路由模拟（见 v21-PPE天花板实测.txt）：ib1=6122016d / 6122016f（bit24 仍置），路由流不受 997-A 影响
+
+六、结论
+  v20 实测：桥接 IPv4/IPv6 无论软件快路径还是 PPE 硬件直转，过本机均 64→63（WiFi 路径 63→62）；
+  v21（997-A）实测：桥接 IPv4/IPv6、软件/硬件、有线/WiFi 全部保持 64（WiFi 路径 63→63），
+  且桥接流仍正常进 PPE（BND IPv4/IPv6 5T + [HW_OFFLOAD]，仅 bit24 BIND_TTL 被清）；
+  路由流仍 64→63，无回退。
+  注：本补丁按“ingress 与 redirect egress 均为同一 bridge 的 port”判定桥接流；
+      纯桥接口之间（lan1/2/3/4）实测覆盖；桥接口上再叠 VLAN/macvlan 的桥接流未单独实测 TTL。

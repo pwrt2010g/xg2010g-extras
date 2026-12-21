@@ -1,0 +1,13 @@
+{
+	"admin/status/phyreset": {
+		"title": "接口 PHY 复位",
+		"order": 19,
+		"action": {
+			"type": "view",
+			"path": "phyreset/reset"
+		},
+		"depends": {
+			"acl": [ "luci-app-phyreset" ]
+		}
+	}
+}

@@ -1,0 +1,301 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Rebuild local APKs from installed files. Never restore the old system APK DB.
+
+# cgi-io serves LuCI's backup button and closes stderr before exec'ing
+# sysupgrade. backup() runs under set -e, so the first ">&2" write (apk mkpkg
+# progress) would abort the whole backup with a bad file descriptor. Give the
+# script a usable stderr when it was started without one.
+[ -e "/proc/$$/fd/2" ] || exec 2>/dev/null
+
+. /usr/share/libubox/jshn.sh
+. /lib/functions.sh
+. /lib/functions/system.sh
+
+ALL_PACKAGES='honk luci-app-honk luci-i18n-honk-zh-cn luci-app-openclash'
+ARCHIVE=/etc/backup/naoki66-proxy.tar
+RESULT=/etc/naoki66-proxy-preserve-status.json
+ROOT_PACKAGES=
+DEFAULT_EXTRA_PATHS='/etc/honk
+/etc/openclash
+/usr/share/openclash/backup
+/usr/share/openclash/ui
+/www/luci-static/resources/openclash/pac'
+config_load naoki66-proxy-preserve
+config_get_bool PRESERVE_ENABLED main enabled 1
+# An explicitly empty list stays empty; config_get would substitute defaults.
+EXTRA_PATHS="${CONFIG_main_extra_paths-$DEFAULT_EXTRA_PATHS}"
+if [ "$PRESERVE_ENABLED" = 1 ]; then
+	ROOT_PACKAGES="$ALL_PACKAGES"
+fi
+
+fail() {
+	PRESERVE_FAIL_REASON="$*"
+	echo "proxy-preserve: $*" >&2
+	logger -t proxy-preserve "$*"
+	record_result failed "$*" || true
+	exit 1
+}
+
+record_result() {
+	local output
+	output="$(mktemp /etc/.proxy-preserve-status.XXXXXX)" || return 1
+	chmod 0600 "$output"
+	json_init
+	json_add_string state "$1"
+	json_add_string message "$2"
+	json_add_int time "$(date +%s)"
+	json_dump > "$output" && mv "$output" "$RESULT"
+}
+
+list_config_files() {
+	local paths='/etc/config/naoki66-proxy-preserve'
+	[ ! -f "$RESULT" ] || paths="$paths $RESULT"
+	find $paths \( -type f -o -type l \) 2>/dev/null || true
+	if [ "$PRESERVE_ENABLED" = 1 ]; then
+		printf '%s\n' "$EXTRA_PATHS" | while IFS= read -r path || [ -n "$path" ]; do
+			path="$(printf '%s' "$path" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+			case "$path" in ''|\#*) continue ;; esac
+			case "$path" in
+				/|*/../*|*/..|*/./*|*/.|*'*'*|*'?'*|*'['*|*']'*|*'\'*|/dev|/dev/*|/proc|/proc/*|/sys|/sys/*|\
+				/overlay|/overlay/*|/rom|/rom/*|/run|/run/*)
+					echo 'proxy-preserve: invalid extra preservation path' >&2; return 1 ;;
+				/*) ;;
+				*) echo 'proxy-preserve: an absolute preservation path is required' >&2; return 1 ;;
+			esac
+			find "$path" \( -type f -o -type l \) 2>/dev/null || true
+		done
+	fi
+}
+
+status() {
+	local package data integration=0 creation_tools=0
+	grep -q naoki66-proxy-preserve /sbin/sysupgrade && integration=1
+	apk --help 2>&1 | grep -q 'mkpkg' && creation_tools=1
+	json_init
+	json_add_boolean integration "$integration"
+	json_add_boolean creation_tools "$creation_tools"
+	if [ -f "$ARCHIVE" ]; then json_add_boolean pending 1; else json_add_boolean pending 0; fi
+	json_add_object installed
+	for package in $ALL_PACKAGES; do
+		data="$(apk query --from installed --installed --fields version --format json "$package" 2>/dev/null)" || continue
+		# APK's query root is an array; jshn expects an object at the top level.
+		data="$(printf '%s' "$data" | jsonfilter -e '@[0].version' 2>/dev/null)"
+		[ -z "$data" ] || json_add_string "$package" "$data"
+	done
+	json_close_object
+	json_dump
+}
+
+present() {
+	local package
+	[ ! -f "$ARCHIVE" ] || return 0
+	for package in $ROOT_PACKAGES; do
+		apk info --exists "$package" >/dev/null 2>&1 && return 0
+	done
+	return 1
+}
+
+system_package() {
+	case "$1" in
+		kernel|kmod-*|base-files|busybox*|libc|libgcc*|libpthread|librt|\
+		apk-*|procd*|netifd|ubox|ubus*|uci|fstools|mtd) return 0 ;;
+	esac
+	return 1
+}
+
+backup() (
+	set -e
+	umask 077
+	local output="$1" work package keys key name version arch description license
+	local depends provides contents index path script scripts triggers source service metadata priority
+	PRESERVE_FAIL_REASON=
+	[ ! -f "$ARCHIVE" ] || fail '存在尚未恢复的软件备份，请先恢复后再升级'
+	work="$(mktemp -d /tmp/proxy-preserve.XXXXXX)"
+	# set -e can abort here without ever reaching fail() (e.g. a jshn lookup
+	# for a missing field). Leave a readable trace instead of returning a bare
+	# non-zero status to sysupgrade. fail() records its own reason, so only
+	# fill in the silent aborts here.
+	trap 'rc=$?
+		if [ "$rc" -ne 0 ] && [ -z "$PRESERVE_FAIL_REASON" ]; then
+			PRESERVE_FAIL_REASON="backup aborted (rc=$rc)"
+			echo "proxy-preserve: $PRESERVE_FAIL_REASON" >&2
+			logger -t proxy-preserve "$PRESERVE_FAIL_REASON" 2>/dev/null || true
+			record_result failed "$PRESERVE_FAIL_REASON" || true
+		fi
+		rm -rf "$work"' EXIT
+	mkdir -p "$work/bundle/packages" "$work/scripts"
+	set --
+	for package in $ROOT_PACKAGES; do
+		if apk info --exists "$package" >/dev/null 2>&1; then
+			set -- "$@" "$package"
+			printf '%s\n' "$package" >> "$work/bundle/roots"
+		fi
+	done
+	[ "$#" -gt 0 ] || fail 'no installed proxy packages'
+	# Ask APK's solver to resolve virtual and ABI-versioned dependencies, offline.
+	metadata="$(apk query --from installed --installed --recursive --format json \
+		--fields name,version,arch,description,license,depends,provides,provider-priority,contents,scripts,triggers "$@")" ||
+		fail 'cannot resolve installed proxy dependencies'
+	json_load "{\"packages\":$metadata}"
+	json_select packages
+	json_get_keys keys
+	[ -n "$keys" ] || fail 'cannot read installed APK metadata'
+	for source in /lib/apk/db/scripts.tar.gz /lib/apk/db/scripts.tar; do
+		[ -f "$source" ] || continue
+		case "$source" in
+			*.gz) tar -xzf "$source" -C "$work/scripts" ;;
+			*) tar -xf "$source" -C "$work/scripts" ;;
+		esac
+		break
+	done
+	: > "$work/bundle/packages.list"
+	: > "$work/bundle/system.list"
+	for key in $keys; do
+		json_select "$key"
+		# jshn returns non-zero for an absent field, and set -e turns that into
+		# a silent abort. The 'field:' form supplies a default so optional
+		# metadata (license is missing on some LuCI packages) cannot do that.
+		json_get_vars name: version: arch: description: license:
+		json_get_var priority provider-priority 0
+		case "$name" in ''|*[!a-zA-Z0-9+_.-]*) fail 'invalid package name' ;; esac
+		case "$version" in ''|*/*) fail "invalid version for $name" ;; esac
+		if system_package "$name"; then
+			printf '%s\n' "$name" >> "$work/bundle/system.list"
+			json_select ..
+			continue
+		fi
+		rm -rf "$work/files"
+		mkdir -p "$work/files"
+		json_get_values depends depends || depends=
+		json_get_values provides provides || provides=
+		json_get_values scripts scripts || scripts=
+		json_get_values triggers triggers || triggers=
+		json_select contents
+		json_get_keys contents
+		for index in $contents; do
+			json_get_var path "$index"
+			case "$path" in
+				''|/*|..|../*|*/../*|*/..) fail "invalid file path in $name" ;;
+				dev/*|proc/*|sys/*|tmp/*|run/*|overlay/*) continue ;;
+			esac
+			[ -f "/$path" ] || [ -L "/$path" ] || continue
+			mkdir -p "$work/files/$(dirname "$path")"
+			cp -Pp "/$path" "$work/files/$path"
+		done
+		json_select ..
+		# The private work directory uses umask 077; package directories must
+		# retain their actual modes/owners rather than inheriting that umask.
+		(cd "$work/files"; find . -type d) | while IFS= read -r path; do
+			source="/${path#./}"
+			[ "$path" != . ] || source=/
+			chmod "$(stat -Lc %a "$source")" "$work/files/$path"
+			chown "$(stat -Lc %u:%g "$source")" "$work/files/$path"
+		done
+		set -- --info "name:$name" --info "version:$version" --info "arch:$arch" \
+			--info "description:$description" --info "license:$license" \
+			--info "depends:$depends" --info "provides:$provides" --info "provider-priority:$priority"
+		for script in $scripts; do
+			source=
+			for path in "$work/scripts/$name-$version."*".$script"; do
+				[ ! -f "$path" ] || source="$path"
+			done
+			[ -n "$source" ] || fail "missing $name $script script"
+			set -- "$@" --script "$script:$source"
+		done
+		set -f
+		for path in $triggers; do set -- "$@" --trigger "$path"; done
+		set +f
+		apk mkpkg "$@" --files "$work/files" --output "$work/bundle/packages/$name.apk" >&2 ||
+			fail "cannot snapshot $name"
+		printf '%s\n' "$name" >> "$work/bundle/packages.list"
+		json_select ..
+	done
+	board_name > "$work/bundle/board"
+	apk --print-arch > "$work/bundle/arch"
+	printf '1\n' > "$work/bundle/format"
+	: > "$work/bundle/services"
+	for service in honk openclash; do
+		case "$service" in
+			honk) grep -q '^honk$' "$work/bundle/roots" || continue ;;
+			openclash) grep -q '^luci-app-openclash$' "$work/bundle/roots" || continue ;;
+		esac
+		[ -x "/etc/init.d/$service" ] || continue
+		if "/etc/init.d/$service" enabled >/dev/null 2>&1; then
+			printf '%s enabled\n' "$service"
+		else
+			printf '%s disabled\n' "$service"
+		fi >> "$work/bundle/services"
+	done
+	# OpenClash's small-flash mode moves the downloaded core and geodata to RAM.
+	if grep -q '^luci-app-openclash$' "$work/bundle/roots" && [ -d /tmp/etc/openclash ]; then
+		tar -cf "$work/bundle/openclash-runtime.tar" -C /tmp/etc openclash
+	fi
+	tar -cf "$output" -C "$work/bundle" .
+	record_result saved '已准备软件及配置备份'
+)
+
+restore() (
+	set -e
+	[ -f "$ARCHIVE" ] || exit 0
+	umask 077
+	local work package service state
+	work="$(mktemp -d /tmp/proxy-restore.XXXXXX)"
+	trap 'rm -rf "$work"' EXIT
+	tar -xf "$ARCHIVE" -C "$work"
+	[ "$(cat "$work/format")" = 1 ] || fail 'unsupported backup format'
+	[ "$(cat "$work/board")" = "$(board_name)" ] || fail 'backup is for a different board'
+	[ "$(cat "$work/arch")" = "$(apk --print-arch)" ] || fail 'backup architecture mismatch'
+	[ "$(cat /rom/usr/share/naoki66-firmware/variant 2>/dev/null || true)" != ap ] ||
+		fail 'router proxy packages cannot be restored onto the AP variant'
+	while IFS= read -r package; do
+		apk info --exists "$package" >/dev/null 2>&1 ||
+			fail "new firmware must provide $package (old system/kernel files will not be restored)"
+	done < "$work/system.list"
+	set --
+	: > "$work/missing"
+	while IFS= read -r package; do
+		case "$package" in ''|*[!a-zA-Z0-9+_.-]*) fail 'invalid backup package name' ;; esac
+		# Prefer software already supplied by the new image; never downgrade it.
+		if ! apk info --exists "$package" >/dev/null 2>&1; then
+			set -- "$@" "$work/packages/$package.apk"
+			printf '%s\n' "$package" >> "$work/missing"
+		fi
+	done < "$work/packages.list"
+	if [ "$#" -gt 0 ]; then
+		# APK validates dependencies and updates its own DB. No network, no forced
+		# overwrites, and no package scripts starting services halfway through boot.
+		apk add --simulate --no-network --allow-untrusted --no-scripts \
+			--repositories-file /dev/null "$@" >&2 || fail 'offline restore dependency check failed'
+		apk add --no-network --allow-untrusted --no-scripts \
+			--repositories-file /dev/null "$@" >&2 || fail 'offline package restore failed'
+		. /lib/functions.sh
+		while IFS= read -r package; do
+			# Recreate OpenWrt users and alternative links without starting services.
+			(root=; pkgname="$package"; add_group_and_user; update_alternatives install "$package")
+		done < "$work/missing"
+	fi
+	if [ -f "$work/openclash-runtime.tar" ]; then
+		mkdir -p /tmp/etc
+		tar -xf "$work/openclash-runtime.tar" -C /tmp/etc
+	fi
+	while read -r service state; do
+		case "$service:$state" in
+			honk:enabled|openclash:enabled) "/etc/init.d/$service" enable ;;
+			honk:disabled|openclash:disabled) "/etc/init.d/$service" disable ;;
+			*) fail 'invalid saved service state' ;;
+		esac
+	done < "$work/services"
+	logger -t proxy-preserve 'Proxy packages and service states restored'
+	record_result restored '已离线恢复软件及服务状态'
+	rm -f "$ARCHIVE"
+)
+
+case "${1:-}" in
+	present) present ;;
+	list) list_config_files ;;
+	status) status ;;
+	backup) [ "$#" = 2 ] || exit 2; backup "$2" ;;
+	restore) restore ;;
+	*) echo "Usage: $0 {present|list|status|backup FILE|restore}" >&2; exit 2 ;;
+esac

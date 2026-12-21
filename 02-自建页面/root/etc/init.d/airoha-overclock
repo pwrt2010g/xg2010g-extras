@@ -1,0 +1,78 @@
+#!/bin/sh /etc/rc.common
+#
+# airoha-overclock — 开机自动施加 CPU 超频，并常驻温度守护
+#
+#   开机  : governor=performance + 原厂 1200，随后 PLL 超频到 OC_MHZ(默认1200)
+#   运行中: CPU 温度 >= TRIP_HIGH(默认95C) -> 回落 1200
+#           温度 <= TRIP_LOW(默认90C)     -> 恢复 OC_MHZ
+#
+# 临时停用超频（保留脚本）：
+#   touch /etc/airoha-oc.disabled && /etc/init.d/airoha-overclock restart
+# 重新启用：
+#   rm -f /etc/airoha-oc.disabled && /etc/init.d/airoha-overclock restart
+# 彻底关掉（不进开机流程）：
+#   /etc/init.d/airoha-overclock disable && /etc/init.d/airoha-overclock stop
+# 完全卸载：
+#   /etc/init.d/airoha-overclock stop && /etc/init.d/airoha-overclock disable
+#   rm -f /etc/init.d/airoha-overclock /usr/bin/airoha-oc-guard.sh
+
+START=99
+STOP=10
+USE_PROCD=1
+
+GUARD=/usr/bin/airoha-oc-guard.sh
+CONF=/etc/airoha-oc.conf
+CNTFILE=/etc/airoha-oc.bootcount
+# 放宽到 10 次：3 次太容易被"手动连续重启调试"误伤，一旦触发就会写死
+# /etc/airoha-oc.disabled，表现为启动项明明挂着却不再超频。
+MAX_BOOTS=10
+
+load_conf() {
+	OC_MHZ=1200
+	TRIP_HIGH=95
+	TRIP_LOW=90
+	INTERVAL=10
+	[ -r "$CONF" ] && . "$CONF"
+}
+
+# 开机循环保护：连续快速重启（未稳定运行过 10 分钟）达 MAX_BOOTS 次，
+# 则本次跳过超频，并写入持久禁用标志，保证系统始终能正常起来。
+# 恢复方法： rm -f /etc/airoha-oc.disabled /etc/airoha-oc.bootcount
+# 或从 LuCI「状态 → CPU 超频自启」把开关关掉再打开，会自动清掉这两个文件。
+boot_guard_ok() {
+	n=0
+	[ -f "$CNTFILE" ] && n=$(cat "$CNTFILE" 2>/dev/null)
+	case "$n" in ''|*[!0-9]*) n=0 ;; esac
+	n=$((n + 1))
+	echo "$n" > "$CNTFILE"
+	if [ "$n" -gt "$MAX_BOOTS" ]; then
+		touch /etc/airoha-oc.disabled
+		GUARD_MSG="检测到连续 ${n} 次快速重启，已跳过超频并写入 /etc/airoha-oc.disabled；确认稳定后执行 rm -f /etc/airoha-oc.disabled /etc/airoha-oc.bootcount 可恢复"
+		[ -x "$GUARD" ] && "$GUARD" logmsg "$GUARD_MSG"
+		logger -t airoha-oc "$GUARD_MSG" 2>/dev/null
+		return 1
+	fi
+	return 0
+}
+
+start_service() {
+	load_conf
+	# 开机先立即施加超频（若 rpcd 还没起来，guard 内部会重试）
+	if boot_guard_ok; then
+		OC_MHZ="$OC_MHZ" TRIP_HIGH="$TRIP_HIGH" TRIP_LOW="$TRIP_LOW" INTERVAL="$INTERVAL" \
+			"$GUARD" apply
+	fi
+
+	procd_open_instance
+	procd_set_param command "$GUARD" daemon
+	procd_set_param env OC_MHZ="$OC_MHZ" TRIP_HIGH="$TRIP_HIGH" TRIP_LOW="$TRIP_LOW" INTERVAL="$INTERVAL"
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+stop_service() {
+	load_conf
+	OC_MHZ="$OC_MHZ" "$GUARD" revert
+}

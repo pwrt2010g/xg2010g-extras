@@ -1,0 +1,13 @@
+{
+	"admin/status/maofan-overview": {
+		"title": "Maofan 概览",
+		"order": 16,
+		"action": {
+			"type": "view",
+			"path": "maofan/overview"
+		},
+		"depends": {
+			"acl": [ "luci-app-maofan" ]
+		}
+	}
+}

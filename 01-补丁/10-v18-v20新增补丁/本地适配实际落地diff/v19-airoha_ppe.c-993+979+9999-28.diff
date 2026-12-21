@@ -1,0 +1,57 @@
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -708,8 +708,9 @@
+ 	      FIELD_PREP(AIROHA_FOE_IB1_BIND_UDP, l4proto == IPPROTO_UDP) |
+ 	      FIELD_PREP(AIROHA_FOE_IB1_BIND_VLAN_LAYER, data->vlan.num) |
+ 	      FIELD_PREP(AIROHA_FOE_IB1_BIND_VPM, airoha_ppe_vpm(data)) |
+-	      FIELD_PREP(AIROHA_FOE_IB1_BIND_PPPOE, data->pppoe.num) |
+-	      AIROHA_FOE_IB1_BIND_TTL;
++	      FIELD_PREP(AIROHA_FOE_IB1_BIND_PPPOE, data->pppoe.num);
++	if (type != PPE_PKT_TYPE_BRIDGE)
++		val |= AIROHA_FOE_IB1_BIND_TTL;
+ 	hwe->ib1 = val;
+ 
+ 	val = FIELD_PREP(AIROHA_FOE_IB2_PORT_AG, 0x1f);
+@@ -1139,16 +1140,24 @@
+ 	return ppe->foe + hash * sizeof(struct airoha_foe_entry);
+ }
+ 
+-struct airoha_foe_entry *airoha_ppe_foe_get_entry(struct airoha_ppe *ppe,
+-						  u32 hash)
++bool airoha_ppe_foe_get_entry_copy(struct airoha_ppe *ppe, u32 hash,
++				   struct airoha_foe_entry *entry)
+ {
+ 	struct airoha_foe_entry *hwe;
++
++	if (hash >= airoha_ppe_get_total_num_entries(ppe))
++		return false;
+ 
+ 	spin_lock_bh(&ppe_lock);
+ 	hwe = airoha_ppe_foe_get_entry_locked(ppe, hash);
++	/* Copy under ppe_lock so CPU-side writers cannot change the record
++	 * while it is formatted. Not an atomic hardware snapshot.
++	 */
++	if (hwe)
++		*entry = *hwe;
+ 	spin_unlock_bh(&ppe_lock);
+ 
+-	return hwe;
++	return hwe != NULL;
+ }
+ 
+ static bool airoha_ppe_foe_compare_entry(struct airoha_flow_table_entry *e,
+@@ -2746,7 +2755,14 @@
+ 	struct airoha_eth *eth = ppe->eth;
+ 	int ppe_num_stats_entries;
+ 	struct airoha_npu *npu;
++	struct airoha_foe_entry *hwe;
+ 	u32 index;
++
++	hwe = ppe->foe + hash * sizeof(*hwe);
++	if (airoha_is_7581(eth) &&
++	    FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, READ_ONCE(hwe->ib1)) ==
++	    PPE_PKT_TYPE_BRIDGE)
++		return;
+ 
+ 	ppe_num_stats_entries = airoha_ppe_get_total_num_stats_entries(ppe);
+ 	if (ppe_num_stats_entries < 0)

@@ -1,0 +1,30 @@
+--- a/drivers/net/phy/air_en8811h.c
++++ b/drivers/net/phy/air_en8811h.c
+@@ -132,18 +132,18 @@
+ /* Led definitions */
+ #define EN8811H_LED_COUNT	3
+ 
+-/* Default LED setup:
+- * GPIO5 <-> LED0  On: Link detected, blink Rx/Tx
+- * GPIO4 <-> LED1  On: Link detected at 2500 or 1000 Mbps
+- * GPIO3 <-> LED2  On: Link detected at 2500 or  100 Mbps
++/* Default LED setup (XG2010G: match lan4 netdev behavior):
++ * GPIO5 <-> LED0  On: Link detected (green, steady)
++ * GPIO4 <-> LED1  On: Link detected, blink Rx/Tx (yellow, link + activity)
++ * GPIO3 <-> LED2  On: Link detected, blink Rx/Tx (spare, same rule)
+  */
+-#define AIR_DEFAULT_TRIGGER_LED0 (BIT(TRIGGER_NETDEV_LINK)      | \
++#define AIR_DEFAULT_TRIGGER_LED0 (BIT(TRIGGER_NETDEV_LINK))
++#define AIR_DEFAULT_TRIGGER_LED1 (BIT(TRIGGER_NETDEV_LINK)      | \
+ 				  BIT(TRIGGER_NETDEV_RX)        | \
+ 				  BIT(TRIGGER_NETDEV_TX))
+-#define AIR_DEFAULT_TRIGGER_LED1 (BIT(TRIGGER_NETDEV_LINK_2500) | \
+-				  BIT(TRIGGER_NETDEV_LINK_1000))
+-#define AIR_DEFAULT_TRIGGER_LED2 (BIT(TRIGGER_NETDEV_LINK_2500) | \
+-				  BIT(TRIGGER_NETDEV_LINK_100))
++#define AIR_DEFAULT_TRIGGER_LED2 (BIT(TRIGGER_NETDEV_LINK)      | \
++				  BIT(TRIGGER_NETDEV_RX)        | \
++				  BIT(TRIGGER_NETDEV_TX))
+ 
+ struct led {
+ 	unsigned long rules;

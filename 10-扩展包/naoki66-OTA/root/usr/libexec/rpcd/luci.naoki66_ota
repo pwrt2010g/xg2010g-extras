@@ -1,0 +1,1585 @@
+#!/usr/bin/ucode
+'use strict';
+
+/*
+ * Online firmware update (OTA) backend for the Airoha AN7581 builds.
+ *
+ * Every release of naoki66/ImmortalWrt-for-Gemtek-brightspeed carries the
+ * images of all four devices in the same release, so the only reliable way
+ * to pick an image is to match the device profile token embedded in the
+ * asset name, not the release tag or the release date.
+ *
+ * Asset name format produced by include/image.mk:
+ *   immortalwrt-naoki66-YYYYMMDD-<repo-commit>-airoha-an7581-<profile>-squashfs-sysupgrade.itb
+ *
+ * <profile> is the device profile name (DEVICE_<vendor>_<model>), which is
+ * exactly the board compatible string with ',' replaced by '_'.
+ */
+
+import { popen, readfile, writefile, mkdir, stat, unlink, rename } from 'fs';
+import { cursor } from 'uci';
+
+const CONFIG_NAME = 'naoki66-ota';
+/* The image's /rom copy is immutable; the overlay copy describes the actual
+ * configuration and is backed up across upgrades, including forced keeps. */
+const CONFIG_EPOCH_FILE = '/etc/naoki66-ota-config-epoch';
+const RUN_DIR = '/var/run';
+const CACHE_FILE = RUN_DIR + '/naoki66-ota-check.json';
+/* Page-owned, persistent copy of the last successful verdict. /var/run is a
+ * tmpfs (/var -> /tmp), so a reboot deleted the only cache and /system/ota
+ * opened with nothing to paint -- which is exactly why the "正在检查更新"
+ * card came back on every visit after a restart. The OTA page reads this
+ * snapshot only when the tmpfs cache is gone; the login reminder keeps using
+ * the tmpfs cache alone. It lives on the writable overlay, not in /var/run. */
+const PERSIST_CACHE = '/etc/naoki66-ota-last-check.json';
+/* Guard for the detached background check fired by notice(): it carries the
+ * start time so a second admin page does not spawn a second GitHub request,
+ * and it expires on its own when the child was killed midway. */
+const CHECK_LOCK = RUN_DIR + '/naoki66-ota-check.lock';
+const CHECK_LOCK_TTL = 180;
+/* Timestamp of the last failed GitHub round trip. A router whose WAN is not
+ * up yet used to walk the whole timeout chain again on every admin page view;
+ * the backoff below keeps that from turning into a request storm while the
+ * last successful result stays on screen. Automatic checks only -- the
+ * "check now" button still retries right away. */
+const CHECK_FAIL = RUN_DIR + '/naoki66-ota-check.fail';
+const CHECK_BACKOFF = 600;
+/* The anonymous GitHub API allows 60 requests per hour per source IP, and an
+ * impatient user holding the refresh button is the only realistic way to
+ * exhaust it from a single router. Repeat forced checks inside this window
+ * are answered from the cache without a request. */
+const FORCE_STAMP = RUN_DIR + '/naoki66-ota-force.stamp';
+const FORCE_MIN_INTERVAL = 20;
+/* rpcd calls this very file; the detached check reuses the same entry point
+ * instead of duplicating the release logic in a shell helper. */
+const SELF = '/usr/libexec/rpcd/luci.naoki66_ota';
+const DOWNLOAD_FILE = RUN_DIR + '/naoki66-ota-download.json';
+const DOWNLOAD_DIR = '/tmp/naoki66-ota';
+const FETCH_HELPER = '/usr/libexec/naoki66-ota-fetch';
+const MIRROR_HELPER = '/usr/libexec/naoki66-ota-mirror';
+const PROBE_DIR = '/tmp/naoki66-ota-probe';
+const HTTP_TIMEOUT = 15;
+/* A transfer keeps its slot only while it is really moving: stalled when the
+ * .part file has not grown for this long, orphaned when no helper process
+ * exists at all, and abandoned after the absolute age below. */
+const DOWNLOAD_STALL = 120;
+const DOWNLOAD_MAX_AGE = 1800;
+/* Grace before "no helper process" is believed: the detached helper needs a
+ * moment to fork and exec after download() has already returned. */
+const DOWNLOAD_START_GRACE = 25;
+
+/* Well-known GitHub acceleration prefixes for release assets, all verified
+ * alive on 2026-11-10 with a real transfer: raw file GET returns the exact
+ * payload and a release-asset HEAD succeeds through every prefix listed here
+ * (raw-only CDNs such as jsdelivr cannot serve releases/download assets and
+ * are therefore NOT listed). Only the ones flagged with api also forward
+ * api.github.com. "direct" stays first because it is the default line. */
+const MIRRORS = [
+	{ id: 'direct', label: '直链', prefix: '', api: false },
+	{ id: 'g-blfrp', label: 'g.blfrp.cn', prefix: 'https://g.blfrp.cn/', api: false },
+	{ id: 'gh-acmsz', label: 'gh.acmsz.top', prefix: 'https://gh.acmsz.top/', api: false },
+	{ id: 'z321-777', label: '777.z321.cc.cd', prefix: 'https://777.z321.cc.cd/', api: false },
+	{ id: 'kdns', label: 'xsadwsd.kdns.fr', prefix: 'https://xsadwsd.kdns.fr/', api: false },
+	{ id: 'keleyaa', label: 'ghp.keleyaa.com', prefix: 'https://ghp.keleyaa.com/', api: false },
+	{ id: 'gv-uy', label: 'gh.jjj.gv.uy', prefix: 'https://gh.jjj.gv.uy/', api: false },
+	{ id: 'z321', label: 'g.z321.cc.cd', prefix: 'https://g.z321.cc.cd/', api: false },
+	{ id: 'yylx', label: 'git.yylx.win', prefix: 'https://git.yylx.win/', api: false },
+	{ id: 'gh-proxy', label: 'gh-proxy.com', prefix: 'https://gh-proxy.com/', api: true },
+	{ id: 'ghproxy-net', label: 'ghproxy.net', prefix: 'https://ghproxy.net/', api: false },
+	{ id: 'chenc', label: 'github.chenc.dev', prefix: 'https://github.chenc.dev/', api: false },
+	{ id: 'ghfast', label: 'ghfast.top', prefix: 'https://ghfast.top/', api: false }
+];
+
+/* Device profile token -> release checksum file (sha256sums-<seed>). */
+const DEVICE_SEEDS = {
+	'gemtek_xr1710g': '1710.config',
+	'gemtek_xg2010g-ubi': '2010.config',
+	'nokia_xg-040g-md-ubi': '040.config',
+	'nokia_xg-040g-tf-ubi': '040-tf.config'
+};
+
+const IMAGE_RE = /-([0-9]{8})-([0-9a-f]{6,40})(-ap)?-airoha-an7581-([a-z0-9_-]+)-squashfs-sysupgrade\.itb$/;
+const VARIANT_FILE = '/usr/share/naoki66-firmware/variant';
+
+/* --- BEGIN firmware-variant --- */
+function firmware_variant() {
+	/* Never trust a restored overlay or mutable UCI option as image identity.
+	 * Older router images have no marker. Unknown markers fail closed. */
+	const marker = readfile('/rom' + VARIANT_FILE);
+	return marker == null ? 'router' : trim(marker);
+}
+
+function matches_firmware(name, cur) {
+	const m = match(name ?? '', IMAGE_RE);
+	return (cur.variant === 'ap' || cur.variant === 'router') && m &&
+		m[4] === cur.token && (m[3] ? 'ap' : 'router') === cur.variant;
+}
+
+function checksum_seed(cur) {
+	return cur.variant === 'ap' ? '1710-ap.config' : DEVICE_SEEDS[cur.token];
+}
+
+function image_metadata_matches(meta, cur) {
+	/* Legacy images without a variant are router-only. Renaming one to AP
+	 * never makes it eligible. The normal sysupgrade check still owns layout
+	 * and board compatibility, including its existing force rules. */
+	return type(meta) === 'object' &&
+		(meta.firmware_variant ?? 'router') === cur.variant;
+}
+/* --- END firmware-variant --- */
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const SHA_RE = /^([0-9a-f]{64})\s+\*?(.+)$/;
+
+/* Is a transfer still running on this router? The helper is a shell script
+ * that runs uclient-fetch, so either name answers the question. The bracket
+ * keeps pgrep from matching its own command line, and cancel() uses the same
+ * pair of patterns. */
+function transfer_running() {
+	const fd = popen("pgrep -f 'naoki66-ota-[f]etch' >/dev/null 2>&1 || " +
+	                 "pgrep -f 'uclient-[f]etch' >/dev/null 2>&1; echo $?", 'r');
+	const code = fd ? trim(fd.read('all') ?? '') : '1';
+
+	if (fd)
+		fd.close();
+
+	return code === '0';
+}
+
+/* Seconds since the transfer last wrote anything. uclient-fetch writes as it
+ * goes, so the mtime of the partial file is the progress clock; before the
+ * first byte arrives there is no file and the start time is used instead. */
+function transfer_idle(st, fst) {
+	const last = (fst && fst.size > 0) ? fst.mtime : st.started;
+
+	return last ? time() - last : 0;
+}
+
+function cfg(name, fallback) {
+	try {
+		const ctx = cursor();
+		const value = ctx.get(CONFIG_NAME, 'settings', name);
+
+		return (value == null || value === '') ? fallback : value;
+	}
+	catch (e) {
+		return fallback;
+	}
+}
+
+/* Optional self-hosted mirror lines, e.g.
+ *   option self_mirror 'https://ota1.example.com https://ota2.example.com'
+ * Comma or space separated, one table row per base. Every base speaks the
+ * same two prefixes as the public gh-proxies, so no special case is needed in
+ * mirror_url()/download():
+ *   <base>/m/<github url>  -> asset served from the flat mirror directory
+ *   <base>/a/repos/...     -> release list snapshot (GitHub API shape)
+ * They compete with the public prefixes in the same latency table; the label
+ * is the host name so several lines stay distinguishable. Empty disables the
+ * feature and keeps the stock behaviour. */
+const SELF_BASES = [];
+/* ucode's regex engine has no \s escape (it reads it as a literal 's', which
+ * turned "https://" into "http ://"), so the separators are spelled out. */
+const SELF_PARTS = split(replace(cfg('self_mirror', ''), /[, \t\r\n]+/g, ' '), ' ');
+
+for (let i = 0; i < length(SELF_PARTS); i++) {
+	const base = replace(SELF_PARTS[i], /\/+$/, '');
+
+	if (base === '' || !match(base, /^https:\/\/[^\/]+/))
+		continue;
+
+	const host = match(base, /^https:\/\/([^\/]+)/);
+
+	push(SELF_BASES, { base: base, label: host ? host[1] : base });
+}
+
+for (let i = 0; i < length(SELF_BASES); i++) {
+	/* Two lines per base: the same host probed and fetched once over IPv4
+	 * and once over IPv6. The router may have a working route to the mirror
+	 * on one family only (a broken IPv6 default route to Cloudflare was
+	 * exactly that), so a single combined line would report the mirror as
+	 * fast or as dead depending on which family uclient-fetch happened to
+	 * try first. Only the IPv4 half fetches the release list: the API is
+	 * family agnostic and probing it twice would just double the timeout. */
+	for (let fam = 4; fam <= 6; fam += 2)
+		push(MIRRORS, {
+			id: sprintf('self-%d-v%d', i, fam),
+			label: SELF_BASES[i].label + ' v' + fam,
+			prefix: SELF_BASES[i].base + '/',
+			/* flat: the asset is addressed as <base>/<file> instead of the
+			 * gh-proxy style <base>/m/<full github url>. Shorter URLs, and the
+			 * mirror host keeps serving the same file either way. */
+			flat: true,
+			family: '' + fam,
+			api: fam === 4,
+			api_prefix: SELF_BASES[i].base + '/a'
+		});
+}
+
+/* Line summary for callers that only need the row set (the OTA page renders
+ * the table from this, so the rows exist even while a probe is still running
+ * or has failed outright). */
+function self_line_summary() {
+	const out = [];
+
+	for (let i = 0; i < length(MIRRORS); i++)
+		if (MIRRORS[i].flat)
+			push(out, { id: MIRRORS[i].id, label: MIRRORS[i].label,
+				url: MIRRORS[i].prefix, family: MIRRORS[i].family });
+
+	return out;
+}
+
+function shellquote(s) {
+	return "'" + replace('' + s, "'", "'\\''") + "'";
+}
+
+function mirror_lookup(id) {
+	for (let i = 0; i < length(MIRRORS); i++)
+		if (MIRRORS[i].id === id)
+			return MIRRORS[i];
+
+	return null;
+}
+
+/* Last path segment of a URL, ignoring any query or fragment.
+ * NB: ucode's regex engine is ERE -- no (?:...) groups, so the query string
+ * is stripped by a separate replace() before matching the last segment. */
+function url_basename(url) {
+	const s = replace('' + url, /[?#].*$/, '');
+	const m = match(s, /\/([^\/]+)$/);
+
+	return m ? m[1] : s;
+}
+
+/* Prefix proxies only understand github.com URLs; anything else (a CDN asset
+ * or a local path) is returned untouched. A flat line instead addresses the
+ * asset by its file name only: <base>/<file>. */
+function mirror_url(url, id) {
+	const m = mirror_lookup(id);
+
+	if (!m || !m.prefix)
+		return url;
+
+	if (m.flat)
+		return m.prefix + url_basename(url);
+
+	if (!match('' + url, /^https:\/\/github\.com\//))
+		return url;
+
+	return m.prefix + url;
+}
+
+/* URL used by the latency probe for one line; flat lines probe the bare file
+ * name, everything else prepends the full GitHub URL. */
+function probe_url(target, m) {
+	if (m.flat)
+		return m.prefix + url_basename(target);
+
+	return m.prefix + target;
+}
+
+/* Address family a line is pinned to: self lines carry their own ('4'/'6'),
+ * every other line follows force_ipv4. '0' means "let uclient-fetch decide". */
+function mirror_family(id) {
+	const m = mirror_lookup(id);
+
+	if (m && m.family)
+		return m.family;
+
+	return cfg('force_ipv4', '0') === '1' ? '4' : '0';
+}
+
+function release_info() {
+	const out = {};
+	const data = readfile('/etc/openwrt_release') ?? '';
+
+	for (let line in split(data, '\n')) {
+		const m = match(line, /^([A-Z0-9_]+)='(.*)'$/);
+
+		if (m)
+			out[m[1]] = m[2];
+	}
+
+	return out;
+}
+
+/* --- BEGIN config-policy (shared verbatim with the offline harness) --- */
+/* The legacy wipe line remains for old clients. New clients prefer explicit
+ * epochs, so B -> C can keep epoch 1 while pre-B clients still see the line.
+ * force-wipe-config is the separate unconditional reset directive. */
+const WIPE_RE = /(^|[\r\n])[ \t]*([-*+][ \t]*)?\[?ota\]?[ \t]*[:=-]?[ \t]*wipe[-_ ]?config[ \t]*([\r\n]|$)/;
+const FORCE_WIPE_RE = /(^|[\r\n])[ \t]*([-*+][ \t]*)?\[?ota\]?[ \t]*[:=-]?[ \t]*force-wipe-config[ \t]*([\r\n]|$)/;
+
+function wipe_requested(notes) {
+	if (type(notes) !== 'string')
+		return false;
+
+	/* Normalise the full-width punctuation Chinese release notes tend to use,
+	 * ucode's regex engine is byte oriented. */
+	const text = replace(replace(lc(notes), '：', ':'), '。', '');
+
+	return match(text, WIPE_RE) != null;
+}
+
+function epoch_value(value) {
+	const text = trim('' + (value ?? ''));
+
+	/* Zero is reserved for an explicitly unknown preserved configuration. */
+	return match(text, /^[1-9][0-9]{0,8}$/) ? int(text) : null;
+}
+
+function release_config(notes) {
+	const text = type(notes) === 'string' ? replace(lc(notes), '：', ':') : '';
+	const lines = split(text, '\n');
+	let epoch = null;
+	let count = 0;
+
+	for (let i = 0; i < length(lines); i++) {
+		const m = match(trim(lines[i]), /^([-*+][ \t]*)?\[?ota\]?[ \t]*:[ \t]*config-epoch[ \t]*=[ \t]*(.*)$/);
+
+		if (m) {
+			count++;
+			epoch = epoch_value(m[2]);
+		}
+	}
+
+	/* Missing, malformed and duplicate declarations all fail closed. */
+	return {
+		epoch: count === 1 ? epoch : null,
+		force: match(text, FORCE_WIPE_RE) != null,
+		legacy: wipe_requested(notes)
+	};
+}
+
+function configuration_policy(current_epoch, meta) {
+	const target = epoch_value(meta?.epoch);
+	const current = epoch_value(current_epoch);
+	let reason = null;
+
+	if (meta?.force === true)
+		reason = 'forced';
+	else if (target == null)
+		reason = meta?.legacy === true ? 'release' : 'unknown_target';
+	else if (current == null)
+		reason = 'unknown_current';
+	else if (current !== target)
+		reason = 'epoch_mismatch';
+
+	return { wipe: reason != null, reason: reason };
+}
+
+function apply_config_policy(latest, cur) {
+	if (!latest)
+		return;
+
+	const meta = release_config(latest.notes);
+	const policy = configuration_policy(cur.config_epoch, meta);
+
+	latest.config_epoch = meta.epoch;
+	latest.wipe = policy.wipe;
+	latest.wipe_reason = policy.reason;
+}
+/* --- END config-policy --- */
+
+function device_info() {
+	const board = trim(readfile('/tmp/sysinfo/board_name') ?? '');
+	const rel = release_info();
+	/* DISTRIB_RELEASE is CONFIG_VERSION_NUMBER, e.g. 20261108-665113a8 and
+	 * therefore has exactly the same date/commit pair as the image name.
+	 * DISTRIB_REVISION only holds the git hash, /etc/openwrt_version holds
+	 * the full 20261108-665113a8-<upstream> build id. */
+	const release_version = trim(rel.DISTRIB_RELEASE ?? '');
+	const full_version = trim(readfile('/etc/openwrt_version') ?? '');
+	let m = match(release_version, /^([0-9]{8})-([0-9a-f]{6,40})$/);
+
+	if (!m)
+		m = match(full_version, /^([0-9]{8})-([0-9a-f]{6,40})/);
+
+	const firmware_epoch = epoch_value(readfile('/rom' + CONFIG_EPOCH_FILE));
+
+	return {
+		board: board,
+		variant: firmware_variant(),
+		token: replace(board, ',', '_'),
+		model: trim(readfile('/tmp/sysinfo/model') ?? (rel.DISTRIB_PRODUCT ?? '')),
+		description: rel.DISTRIB_DESCRIPTION ?? '',
+		revision: release_version || full_version || (rel.DISTRIB_REVISION ?? ''),
+		version: release_version,
+		date: m ? m[1] : '',
+		commit: m ? m[2] : '',
+		firmware_epoch: firmware_epoch,
+		/* Installing the new OTA package on an old image must not label that
+		 * image's old configuration with the package's shipped epoch. */
+		config_epoch: firmware_epoch != null
+			? epoch_value(readfile(CONFIG_EPOCH_FILE)) : null
+	};
+}
+
+/* Some lines hand out a working IPv6 default route that cannot reach
+ * Cloudflare at all. uclient-fetch then tries AAAA first and stalls until the
+ * timeout, so every CDN-hosted mirror looks dead while IPv4 is fine.
+ * force_ipv4 pins the fetches to IPv4; it is opt-in because an IPv6-only
+ * uplink would lose all connectivity with it. */
+function ipv4_flag() {
+	return cfg('force_ipv4', '0') === '1' ? ' -4' : '';
+}
+
+function http_get(url, timeout) {
+	const insecure = cfg('no_check_certificate', '0') === '1' ? ' --no-check-certificate' : '';
+	const cmd = sprintf(
+		'/bin/uclient-fetch -q%s -O - --timeout=%d --header=%s --header=%s%s %s 2>/dev/null',
+		ipv4_flag(),
+		timeout || HTTP_TIMEOUT,
+		shellquote('User-Agent: ImmortalWrt-OTA'),
+		shellquote('Accept: application/vnd.github+json'),
+		insecure,
+		shellquote(url)
+	);
+	const fd = popen(cmd, 'r');
+
+	if (!fd)
+		return null;
+
+	const data = fd.read('all') ?? '';
+
+	fd.close();
+
+	return data;
+}
+
+function read_json_file(path) {
+	try {
+		const raw = readfile(path);
+
+		return raw ? json(raw) : null;
+	}
+	catch (e) {
+		return null;
+	}
+}
+
+/* Written through a temp file and renamed: since the login notice refreshes
+ * the cache from a detached process, a reader may hit the file while a second
+ * writer is halfway through. rename() keeps every observed file complete. */
+function write_json_file(path, value) {
+	const tmp = path + '.tmp';
+
+	writefile(tmp, sprintf('%J', value));
+	rename(tmp, path);
+}
+
+/* --- BEGIN release-order (extracted verbatim by test-version-order.js) ---
+ * GitHub lists /releases by created_at, which is NOT the publish order: a
+ * draft created in the morning but published in the afternoon still ranks
+ * first. Image names only carry YYYYMMDD-<commit>, so two releases issued on
+ * the same day cannot be told apart from the version string alone.
+ * published_at has second precision and is the primary key; created_at, the
+ * monotonically increasing release id, the tag and the asset name break ties
+ * for API mirrors that strip fields.
+ *
+ * This block intentionally uses only syntax shared by ucode and JavaScript so
+ * the offline harness executes the real source instead of a copy. */
+function cmp_str(a, b) {
+	a = '' + (a ?? '');
+	b = '' + (b ?? '');
+
+	if (a > b)
+		return 1;
+	if (a < b)
+		return -1;
+
+	return 0;
+}
+
+/* Release ids are compared as decimal strings (length, then lexicographic),
+ * so a proxy returning a JSON number or a string cannot change the order. */
+function cmp_id(a, b) {
+	const x = '' + (a ?? '');
+	const y = '' + (b ?? '');
+
+	if (length(x) !== length(y))
+		return length(x) > length(y) ? 1 : -1;
+
+	return cmp_str(x, y);
+}
+
+function ts_key(value) {
+	/* GitHub emits UTC ISO-8601 timestamps ("...Z"). Ignore anything else
+	 * (missing field, non-UTC offset, proxy rewrite) so a malformed value
+	 * can never outrank a real one. */
+	const s = '' + (value ?? '');
+
+	return match(s, /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/) ? s : '';
+}
+
+function release_order(a, b) {
+	let c = cmp_str(ts_key(a.published_at), ts_key(b.published_at));
+
+	if (c)
+		return c;
+
+	c = cmp_str(ts_key(a.created_at), ts_key(b.created_at));
+	if (c)
+		return c;
+
+	c = cmp_id(a.release_id, b.release_id);
+	if (c)
+		return c;
+
+	c = cmp_str(a.tag, b.tag);
+	if (c)
+		return c;
+
+	return cmp_str(a.name, b.name);
+}
+
+/* Full scan, not "first match wins": the API order is not the publish order,
+ * and a same-day rebuild has to be compared against every candidate. */
+function newest_candidate(cands) {
+	let best = -1;
+
+	for (let i = 0; i < length(cands); i++)
+		if (best < 0 || release_order(cands[i], cands[best]) > 0)
+			best = i;
+
+	return best;
+}
+
+/* Decide whether an update is due. When the running build matches a published
+ * image, compare their positions on the release timeline. That is the only
+ * way to separate the morning and afternoon release of one day, and it also
+ * stops the backend from "upgrading" backwards to the older one (which used
+ * to produce an endless update ping-pong). */
+function pick_update(cands, cur) {
+	const index = newest_candidate(cands);
+
+	if (index < 0)
+		return { latest: null, update: false, index: -1 };
+
+	const latest = cands[index];
+	/* The same image can be attached to more than one release by mistake. Use
+	 * its latest position on the timeline, otherwise a duplicate in an older
+	 * release would make the device look out of date forever. */
+	let local = null;
+
+	for (let i = 0; i < length(cands); i++)
+		if (cur.date && cands[i].version === cur.version &&
+		    (!local || release_order(cands[i], local) > 0))
+			local = cands[i];
+
+	let update;
+
+	if (local)
+		update = release_order(latest, local) > 0;
+	else if (!cur.date)
+		/* Local build with no recognizable version: never claim up to date. */
+		update = true;
+	else
+		/* Running build is outside the 20-release window (or is a local build
+		 * carrying a version string): fall back to the date/commit rule. */
+		update = (latest.date > cur.date) ||
+			(latest.date === cur.date && latest.commit !== cur.commit);
+
+	return { latest: latest, update: update, index: index };
+}
+/* --- END release-order --- */
+
+function release_sha256(release, asset_name, seed) {
+	const assets = release.assets ?? [];
+	const candidates = [];
+
+	for (let i = 0; i < length(assets); i++) {
+		const name = assets[i].name ?? '';
+
+		if (name === 'sha256sums-' + seed || name === 'sha256sums')
+			push(candidates, assets[i]);
+	}
+
+	for (let i = 0; i < length(candidates); i++) {
+		const text = http_get(candidates[i].browser_download_url);
+
+		if (!text)
+			continue;
+
+		for (let line in split(text, '\n')) {
+			const m = match(trim(line), SHA_RE);
+
+			if (m && m[2] === asset_name)
+				return m[1];
+		}
+	}
+
+	return null;
+}
+
+
+/* Re-evaluate cached notes locally after a package update/config restore. A
+ * snapshot for a different running image must never advertise its old verdict. */
+function prepare_cache(cached, cur) {
+	const previous = cached?.data?.current;
+
+	if (!previous || previous.version !== cur.version || previous.token !== cur.token ||
+	    (previous.variant ?? 'router') !== cur.variant ||
+	    (cached.data.latest && !matches_firmware(cached.data.latest.name, cur)))
+		return null;
+
+	cached.data.current = cur;
+	apply_config_policy(cached.data.latest, cur);
+
+	return cached;
+}
+
+/* Release metadata is read directly from api.github.com when possible. If the
+ * direct request fails (blocked or too slow), the proxies that also forward
+ * api.github.com are tried in turn, so the upgrade page keeps working without
+ * the user having to configure anything. */
+function collect_release(repo, api, cur, token) {
+	const suffix = sprintf('/repos/%s/releases?per_page=20', repo);
+	const bases = [ { label: '直链', base: api, timeout: HTTP_TIMEOUT } ];
+
+	for (let i = 0; i < length(MIRRORS); i++) {
+		if (MIRRORS[i].api)
+			push(bases, {
+				label: MIRRORS[i].label,
+				/* Public proxies forward the absolute api.github.com URL;
+				 * a self-hosted line publishes the API path below /a. */
+				base: MIRRORS[i].api_prefix ?? (MIRRORS[i].prefix + api),
+				timeout: 10
+			});
+	}
+
+	let list = null;
+	let source = null;
+	let last_error = '无法连接发布服务器，请检查网络或代理设置';
+
+	for (let i = 0; i < length(bases) && list == null; i++) {
+		const raw = http_get(bases[i].base + suffix, bases[i].timeout);
+
+		if (!raw)
+			continue;
+
+		let parsed = null;
+
+		try {
+			parsed = json(raw);
+		}
+		catch (e) {
+			parsed = null;
+		}
+
+		if (type(parsed) === 'array') {
+			list = parsed;
+			source = bases[i].label;
+		}
+		else if (type(parsed) === 'object' && parsed.message) {
+			last_error = '发布服务器返回了无法解析的数据：' + parsed.message;
+		}
+	}
+
+	if (list == null)
+		return { ok: false, error: last_error };
+
+	const include_pre = cfg('include_prerelease', '0') === '1';
+	/* Optional flat mirror (CDN): when download_base is set, the image is
+	 * fetched from <download_base>/<asset-name> instead of GitHub's
+	 * releases/download URL. The sha256 still comes from the release API. */
+	const download_base = replace(cfg('download_base', ''), /\/+$/, '');
+	/* Collect every matching image first. Stopping at the first "newer" hit
+	 * used to make the decision depend on the API's created_at order, which
+	 * is ambiguous when two releases are published on the same day. */
+	const cands = [];
+	const owners = [];
+
+	for (let i = 0; i < length(list); i++) {
+		const release = list[i];
+
+		if (type(release) !== 'object' || release.draft)
+			continue;
+
+		if (release.prerelease && !include_pre)
+			continue;
+
+		const assets = release.assets ?? [];
+
+		for (let j = 0; j < length(assets); j++) {
+			const asset = assets[j];
+			const m = match(asset.name ?? '', IMAGE_RE);
+
+			if (!m || !matches_firmware(asset.name, cur))
+				continue;
+
+			push(cands, {
+				variant: cur.variant,
+				date: m[1],
+				commit: m[2],
+				version: m[1] + '-' + m[2],
+				name: asset.name,
+				url: download_base ? (download_base + '/' + asset.name) : asset.browser_download_url,
+				size: asset.size,
+				sha256: asset.digest ? replace(asset.digest, 'sha256:', '') : null,
+				tag: release.tag_name,
+				release_name: release.name,
+				notes: release.body,
+				published_at: release.published_at,
+				created_at: release.created_at,
+				release_id: release.id
+			});
+			push(owners, release);
+		}
+	}
+
+	const picked = pick_update(cands, cur);
+	const latest = picked.latest;
+	const latest_release = picked.index >= 0 ? owners[picked.index] : null;
+
+	if (latest && !latest.sha256)
+		latest.sha256 = release_sha256(latest_release ?? {}, latest.name, checksum_seed(cur));
+
+	apply_config_policy(latest, cur);
+
+	return { ok: true, latest: latest, update: picked.update, source: source };
+}
+
+/* A stable, per-device seed for the TTL jitter. It must NOT come from the
+ * firmware image: every router flashed with the same image used to share the
+ * board_name token and therefore refreshed in the same second. A MAC is unique
+ * per unit, survives reboots and needs no writable overlay. readfile() returns
+ * null for a missing path, so the whole chain is safe on any board. */
+function device_jitter_id() {
+	const paths = [
+		'/sys/class/net/br-lan/address',
+		'/sys/class/net/lan/address',
+		'/sys/class/net/eth0/address',
+		'/sys/class/net/eth1/address'
+	];
+
+	for (let i = 0; i < length(paths); i++) {
+		const mac = trim(readfile(paths[i]) ?? '');
+
+		if (length(mac) >= 12 && mac != '00:00:00:00:00:00')
+			return mac;
+	}
+
+	/* Last resort when no interface MAC is readable. Still per-unit if the
+	 * image generated an id at first boot; otherwise 'unknown' degrades to
+	 * the old shared-offset behaviour rather than breaking anything. */
+	return trim(readfile('/etc/naoki66-ota-machine-id') ?? '') || 'unknown';
+}
+
+/* Spread refreshes continuously over a whole cache_ttl window. The old
+ * (sum % 21) - 10 percent jitter was keyed off board_name, so every unit of
+ * the same model shared one of only four fixed values, and 21 discrete buckets
+ * still left hundreds of routers hitting GitHub in the same second. A rolling
+ * hash of a per-device id maps each unit to its own second in [base/2,
+ * base*1.5); the mean stays base, so the fleet's request rate is unchanged
+ * while the worst-second peak drops from ~2500 to ~7 req/s for 10000 units.
+ * Pure and deterministic -- a TTL that changed per call would make the cache
+ * flap between fresh and stale. */
+function cache_ttl(jitter) {
+	const base = int(cfg('cache_ttl', '21600')) || 21600;
+	const s = '' + (jitter ?? '');
+	let h = 0;
+
+	/* 31-ary rolling hash. Every intermediate stays below 2^53, so this is
+	 * exact under ucode's number type even without bitwise operations. */
+	for (let i = 0; i < length(s); i++)
+		h = (h * 31 + (ord(substr(s, i, 1)) ?? 0)) % 1000000007;
+
+	/* Avalanche step. A rolling hash alone gives the last character weight
+	 * 31^0 = 1, so MACs differing only in their final hex digit landed within
+	 * a few seconds of each other (measured: 12 buckets held 96..256 devices
+	 * instead of ~167). Multiplying by a large coprime spreads a one-unit
+	 * change across the whole window. */
+	h = (h * 1000003 + 7) % 1000000007;
+
+	return base - int(base / 2) + (h % base);
+}
+
+/* True when <path> holds a timestamp younger than <window> seconds. */
+function recently(path, window) {
+	const stamp = int(trim(readfile(path) ?? '0'));
+
+	return stamp > 0 && (time() - stamp) < window;
+}
+
+function lock_active() {
+	const started = int(trim(readfile(CHECK_LOCK) ?? '0'));
+
+	return started > 0 && (time() - started) < CHECK_LOCK_TTL;
+}
+
+/* "Still working, no verdict yet": the caller (login notice, or the OTA page
+ * waiting for the background refresh) looks again a few seconds later. */
+function pending_result(cur, enabled) {
+	return {
+		ok: true,
+		enabled: enabled,
+		auto_check: cfg('auto_check', '1') === '1',
+		checked_at: null,
+		cached: false,
+		pending: true,
+		current: cur,
+		latest: null,
+		update: false
+	};
+}
+
+/* <background> is set by the detached refresh that notice() spawns: that child
+ * holds CHECK_LOCK itself, so it has to ignore it or it would answer from the
+ * very cache it was started to renew. */
+function check(force, background) {
+	const cur = device_info();
+	const token = cur.token;
+	const enabled = cfg('enabled', '1') === '1';
+
+	if (!DEVICE_SEEDS[token] || (cur.variant !== 'ap' && cur.variant !== 'router')) {
+		return {
+			ok: false,
+			enabled: enabled,
+			error: '无法识别当前设备（board_name: ' + (cur.board || 'unknown') + '）',
+			current: cur
+		};
+	}
+
+	/* Disabled means "do not phone home": no API request, no login notice. */
+	if (!enabled) {
+		return {
+			ok: true,
+			enabled: false,
+			auto_check: false,
+			update: false,
+			latest: null,
+			current: cur
+		};
+	}
+
+	const now = time();
+	const cached = prepare_cache(read_json_file(CACHE_FILE), cur);
+
+	/* A forced check bypasses the cache, but not the 20 s floor: holding the
+	 * button down would otherwise send one API request per click and eat the
+	 * quota shared by every device behind the same NAT. */
+	if (force && recently(FORCE_STAMP, FORCE_MIN_INTERVAL)) {
+		if (cached && cached.data) {
+			cached.data.cached = true;
+			cached.data.throttled = true;
+
+			return cached.data;
+		}
+
+		return {
+			ok: false,
+			enabled: enabled,
+			error: sprintf('请稍候再试（%d 秒内只能检查一次）', FORCE_MIN_INTERVAL),
+			throttled: true,
+			current: cur
+		};
+	}
+
+	if (force)
+		writefile(FORCE_STAMP, '' + now);
+
+	if (!force && cached && cached.checked_at && cached.data &&
+	    (now - cached.checked_at) < cache_ttl(device_jitter_id())) {
+		cached.data.cached = true;
+
+		return cached.data;
+	}
+
+	if (!force) {
+		/* The detached refresh started by notice() is already asking GitHub.
+		 * Answering from the cache keeps the OTA page from sending a second
+		 * request for the same release list; it re-renders when that result
+		 * lands (overview.js retries while it sees pending). */
+		if (!background && lock_active()) {
+			if (cached && cached.data) {
+				cached.data.cached = true;
+				cached.data.stale = true;
+				cached.data.pending = true;
+
+				return cached.data;
+			}
+
+			return pending_result(cur, enabled);
+		}
+
+		/* The last attempt failed: do not walk the timeout chain again for
+		 * every page view. The cache stays usable and the button still
+		 * retries immediately. */
+		if (recently(CHECK_FAIL, CHECK_BACKOFF)) {
+			if (cached && cached.data) {
+				cached.data.cached = true;
+				cached.data.stale = true;
+				cached.data.backoff = true;
+
+				return cached.data;
+			}
+
+			return {
+				ok: false,
+				enabled: enabled,
+				error: '最近一次检查失败，稍后会自动重试',
+				backoff: true,
+				current: cur
+			};
+		}
+	}
+
+	const repo = cfg('repo', 'naoki66/ImmortalWrt-for-Gemtek-brightspeed');
+
+	if (!match(repo, REPO_RE)) {
+		return { ok: false, enabled: enabled, error: '仓库名称配置无效', current: cur };
+	}
+
+	const api = replace(cfg('api_url', 'https://api.github.com'), /\/+$/, '');
+	const got = collect_release(repo, api, cur, token);
+
+	if (!got.ok) {
+		writefile(CHECK_FAIL, '' + now);
+
+		/* Keep the last successful result usable when the network is down. */
+		if (cached && cached.data) {
+			cached.data.cached = true;
+			cached.data.stale = true;
+			cached.data.warning = got.error;
+
+			return cached.data;
+		}
+
+		return { ok: false, enabled: enabled, error: got.error, current: cur };
+	}
+
+	const latest = got.latest;
+	const data = {
+		ok: true,
+		enabled: enabled,
+		auto_check: cfg('auto_check', '1') === '1',
+		checked_at: now,
+		cached: false,
+		current: cur,
+		latest: latest,
+		update: got.update,
+		source: got.source,
+		unknown_current: !cur.date,
+		release_url: sprintf('https://github.com/%s/releases', repo),
+		seed: checksum_seed(cur)
+	};
+
+	write_json_file(CACHE_FILE, { checked_at: now, data: data });
+
+	/* Mirror the verdict onto the persistent overlay so /system/ota still has
+	 * a 检查时间 after a reboot wiped the tmpfs cache. Best effort: a
+	 * read-only /etc must never turn a successful check into a failure. */
+	try {
+		write_json_file(PERSIST_CACHE, { checked_at: now, data: data });
+	}
+	catch (e) {}
+
+	unlink(CHECK_FAIL);
+
+	return data;
+}
+
+/* Spawn the regular `call status` entry point detached, so the (up to ~25 s)
+ * GitHub round trip runs outside of any rpcd call and therefore outside of
+ * any browser request. stdin is /dev/null, which makes the child fall back to
+ * the default parameters (force = false). */
+function schedule_check() {
+	/* A check that failed moments ago is not retried on every page view: the
+	 * child would only walk the same timeouts and fail again. */
+	if (recently(CHECK_FAIL, CHECK_BACKOFF))
+		return false;
+
+	if (lock_active())
+		return false;
+
+	writefile(CHECK_LOCK, '' + time());
+
+	/* "bg" tells check() to ignore the lock this very call holds -- without it
+	 * the child would see its own lock and answer from the cache it was
+	 * started to renew. */
+	const fd = popen(sprintf(
+		'(%s call status bg </dev/null >/dev/null 2>&1; rm -f %s) >/dev/null 2>&1 &',
+		SELF, shellquote(CHECK_LOCK)), 'r');
+
+	if (fd)
+		fd.close();
+
+	return true;
+}
+
+/* Cache-only status read, shared by the login notice (notice.js on *every*
+ * admin page) and the OTA page's first paint (cached_status below). This call
+ * never touches the network, so no page ever waits for GitHub: a fresh cache
+ * answers directly, a stale or missing one schedules the detached check above
+ * and answers { pending: true }; the caller looks again a few seconds later
+ * and picks the fresh result off disk. */
+/* Both cache readers go through here. allow_persist is page-only: the login
+ * reminder must not resurrect a days-old verdict after a reboot, while the
+ * OTA page needs something to paint so it never shows a loading card. */
+function read_cache(allow_persist) {
+	const live = read_json_file(CACHE_FILE);
+
+	if (!allow_persist || (live && live.checked_at && live.data))
+		return live;
+
+	const snap = read_json_file(PERSIST_CACHE);
+
+	if (snap && snap.data)
+		snap.data.from_persist = true;
+
+	return snap;
+}
+
+function notice(allow_persist) {
+	const cur = device_info();
+	const enabled = cfg('enabled', '1') === '1';
+
+	if (!DEVICE_SEEDS[cur.token] || (cur.variant !== 'ap' && cur.variant !== 'router')) {
+		return {
+			ok: false,
+			enabled: enabled,
+			pending: false,
+			error: '无法识别当前设备（board_name: ' + (cur.board || 'unknown') + '）',
+			current: cur
+		};
+	}
+
+	/* Disabled means "do not phone home": no API request, no login notice. */
+	if (!enabled) {
+		return {
+			ok: true,
+			enabled: false,
+			auto_check: false,
+			pending: false,
+			update: false,
+			latest: null,
+			current: cur
+		};
+	}
+
+	const cached = prepare_cache(read_cache(allow_persist), cur);
+
+	if (cached && cached.checked_at && cached.data &&
+	    (time() - cached.checked_at) < cache_ttl(device_jitter_id())) {
+		cached.data.cached = true;
+		cached.data.pending = false;
+
+		return cached.data;
+	}
+
+	/* `pending` must mean that a refresh really is in flight. A failed check
+	 * leaves CHECK_FAIL behind for 600 s and schedule_check() then deliberately
+	 * starts no child; claiming `pending` anyway made the OTA page poll for
+	 * 66 s with nothing to wait for, and hid its "上次检查失败" label.
+	 *
+	 * Only the page (allow_persist, i.e. cached_status) gets the precise
+	 * contract. The login reminder keeps the old `pending: true`: notice.js
+	 * uses it to decide whether to look again, and must not mark the session
+	 * as answered while the WAN is down. */
+	const started = schedule_check();
+	const backing_off = !started && recently(CHECK_FAIL, CHECK_BACKOFF);
+	const pending = allow_persist
+		? !backing_off && (started || lock_active())
+		: true;
+
+	if (cached && cached.data) {
+		/* Still useful for the reminder: the device is running behind the last
+		 * known release, the check in the background only confirms it. */
+		cached.data.cached = true;
+		cached.data.stale = true;
+		cached.data.pending = pending;
+
+		if (allow_persist && backing_off)
+			cached.data.backoff = true;
+
+		return cached.data;
+	}
+
+	const res = pending_result(cur, enabled);
+
+	if (allow_persist) {
+		res.pending = pending;
+
+		if (backing_off)
+			res.backoff = true;
+	}
+
+	return res;
+}
+
+/* Entry point used by the OTA page: the same cache-only contract as the login
+ * reminder, plus a persistent snapshot fallback. /var/run is a tmpfs, so
+ * without the snapshot every reboot left the page with no verdict and no
+ * 检查时间 -- and therefore the "正在检查更新" card on every visit. Passing
+ * true opts this one caller into the snapshot; notice() itself keeps reading
+ * only the tmpfs cache. */
+function cached_status() {
+	return notice(true);
+}
+
+function download(params) {
+	/* Refuse a second download while a real transfer is still running: both
+	 * would write the same path/result. Never gate on stat(path): the path is
+	 * created asynchronously by the detached helper once uclient-fetch gets
+	 * a response, so that check misses zero-gap concurrent calls.
+	 *
+	 * "Still running" used to mean "the state file says downloading and is
+	 * younger than 1800 s", which a dead helper (reboot, OOM kill, killed
+	 * uclient-fetch) or a transfer stalled on a dead line satisfied just as
+	 * well -- retrying then failed for half an hour with "已有下载任务正在
+	 * 进行" while nothing was transferring at all. The slot is now kept only
+	 * while the helper process exists *and* the transfer keeps writing. */
+	const busy = read_json_file(DOWNLOAD_FILE);
+
+	if (busy && busy.state === 'downloading' && busy.started) {
+		const age = time() - busy.started;
+		const fst = busy.path ? stat(busy.path) : null;
+		const idle = transfer_idle(busy, fst);
+
+		/* Inside the start grace the helper may not be visible yet, so a
+		 * second click in the first seconds is always refused; after that the
+		 * slot is kept only while a helper exists and keeps writing. */
+		if (age < DOWNLOAD_MAX_AGE &&
+		    (age < DOWNLOAD_START_GRACE ||
+		     (transfer_running() && idle < DOWNLOAD_STALL)))
+			return { ok: false, error: '已有下载任务正在进行，请等待或先取消' };
+	}
+
+	const st = check(false);
+
+	if (!st.ok || !st.latest)
+		return { ok: false, error: st.error ?? '没有可下载的固件' };
+
+	const latest = st.latest;
+	const cur = device_info();
+	if (!matches_firmware(latest.name, cur) ||
+	    !match(latest.sha256 ?? '', /^[0-9a-f]{64}$/))
+		return { ok: false, error: '固件类型或 SHA256 无效，已停止 OTA，请重新检查更新' };
+	/* Bind the user's keep/reset choice to the image and warning they saw.
+	 * A background refresh must not silently replace that decision. */
+	if (params?.name !== latest.name || type(params?.wipe) !== 'bool' || params.wipe !== latest.wipe)
+		return { ok: false, error: '固件信息或配置兼容性已变化，请刷新页面并重新确认升级选项' };
+
+	/* download_base (flat CDN) wins; otherwise the line the user picked in the
+	 * mirror table selects the proxy prefix for the GitHub release asset. */
+	const has_base = cfg('download_base', '') !== '';
+	const line = params?.mirror ?? 'direct';
+	const url = has_base ? latest.url : mirror_url(latest.url, line);
+
+	if (!match('' + url, /^https:\/\//))
+		return { ok: false, error: '固件下载地址无效' };
+
+	/* Keep the asset name as the local file name, but never let a slash or a
+	 * dot-dot sequence from the release metadata escape DOWNLOAD_DIR. */
+	const path = DOWNLOAD_DIR + '/' + replace('' + latest.name, /[^A-Za-z0-9._-]/g, '_');
+	const result = path + '.result';
+
+	mkdir(DOWNLOAD_DIR);
+	unlink(path);
+	unlink(result);
+	unlink(DOWNLOAD_FILE);
+
+	const state = {
+		state: 'downloading',
+		variant: cur.variant,
+		name: latest.name,
+		version: latest.version,
+		url: url,
+		path: path,
+		total: latest.size,
+		sha256: latest.sha256,
+		wipe: latest.wipe === true,
+		policy_version: 1,
+		config_policy: release_config(latest.notes),
+		line: has_base ? 'cdn' : line,
+		started: time(),
+		result: result
+	};
+
+	write_json_file(DOWNLOAD_FILE, state);
+
+	/* Detach the transfer so this rpcd call returns immediately and the
+	 * page can poll download_status(). The helper writes "<state>\n<sha>".
+	 * The 4th argument mirrors no_check_certificate so a mirror with a
+	 * self-signed certificate is downloaded the same way the API check is,
+	 * the 5th pins the address family of the chosen line. */
+	const insecure = cfg('no_check_certificate', '0') === '1' ? '1' : '0';
+	const cmd = sprintf('%s %s %s %s %s %s >/dev/null 2>&1 &',
+		FETCH_HELPER, shellquote(url), shellquote(path), shellquote(result),
+		shellquote(insecure),
+		shellquote(has_base ? (cfg('force_ipv4', '0') === '1' ? '4' : '0')
+		                    : mirror_family(line)));
+	const fd = popen(cmd, 'r');
+
+	if (fd)
+		fd.close();
+
+	return { ok: true, download: state };
+}
+
+function download_status() {
+	const st = read_json_file(DOWNLOAD_FILE) ?? { state: 'idle' };
+
+	if (!st.path || !st.result)
+		return st;
+
+	const fst = stat(st.path);
+
+	st.downloaded = fst ? fst.size : 0;
+	st.percent = st.total > 0 ? int(st.downloaded * 100 / st.total) : 0;
+
+	/* The result file is authoritative whatever the state says: a transfer
+	 * that was declared orphaned and then finished anyway must still land in
+	 * "done" instead of being stuck at the error we wrote earlier. */
+	const result = readfile(st.result);
+
+	if (result != null) {
+		const lines = split(trim(result), '\n');
+
+		if (lines[0] === 'ok') {
+			if (st.sha256 && lines[1] !== st.sha256) {
+				st.state = 'error';
+				st.error = '固件校验失败（sha256 不匹配）';
+			}
+			else {
+				st.state = 'done';
+				st.percent = 100;
+			}
+		}
+		else {
+			st.state = 'error';
+			st.error = '固件下载失败';
+		}
+
+		write_json_file(DOWNLOAD_FILE, st);
+
+		return st;
+	}
+
+	if (st.state !== 'downloading')
+		return st;
+
+	const age = st.started ? time() - st.started : 0;
+	const idle = transfer_idle(st, fst);
+
+	/* Fail fast instead of showing a frozen percentage forever: a transfer
+	 * whose helper is gone never writes a result file, and one that stopped
+	 * writing is not coming back either. Both used to sit at "downloading"
+	 * until the 1800 s cap, which is also what kept the retry blocked. */
+	if (age > DOWNLOAD_MAX_AGE) {
+		st.state = 'error';
+		st.error = '固件下载超时';
+	}
+	else if (age > DOWNLOAD_START_GRACE && !transfer_running()) {
+		st.state = 'error';
+		st.error = '固件下载已中断（下载进程已退出）';
+	}
+	else if (idle > DOWNLOAD_STALL) {
+		st.state = 'error';
+		st.error = '固件下载已停滞（长时间无数据）';
+	}
+	else {
+		return st;
+	}
+
+	write_json_file(DOWNLOAD_FILE, st);
+
+	return st;
+}
+
+/* Latency check for the download-line table (same idea as the OpenClash
+ * upgrade page). Every line probes the release asset in spider mode, i.e.
+ * without transferring the payload, and all probes run in parallel so the
+ * whole list is filled in about one timeout. */
+function probe_target() {
+	const cached = read_json_file(CACHE_FILE);
+	const latest = cached?.data?.latest;
+
+	if (latest && type(latest.url) === 'string' && match(latest.url, /^https:\/\//))
+		return latest.url;
+
+	return sprintf('https://github.com/%s/releases/latest',
+		cfg('repo', 'naoki66/ImmortalWrt-for-Gemtek-brightspeed'));
+}
+
+function mirrors() {
+	const target = probe_target();
+	const insecure = cfg('no_check_certificate', '0') === '1' ? '1' : '0';
+	const v4 = cfg('force_ipv4', '0') === '1' ? '4' : '0';
+	let cmd = sprintf('%s %s %s', MIRROR_HELPER, shellquote(PROBE_DIR), shellquote(insecure));
+
+	/* <id> <family> <timeout> <url>: a self line pins its own family and gets
+	 * a larger budget (a Cloudflare-backed CDN/tunnel line regularly needs
+	 * 4-8 s for the first byte on a cold cache and used to fall out of the
+	 * table at random with the old shared 6 s limit); the public proxies
+	 * follow force_ipv4 and keep the original 6 s. */
+	for (let i = 0; i < length(MIRRORS); i++)
+		cmd += ' ' + shellquote(MIRRORS[i].id) +
+		       ' ' + shellquote(MIRRORS[i].family ?? v4) +
+		       ' ' + shellquote(MIRRORS[i].flat ? '12' : '6') +
+		       ' ' + shellquote(probe_url(target, MIRRORS[i]));
+
+	const fd = popen(cmd, 'r');
+	const text = fd ? (fd.read('all') ?? '') : '';
+
+	if (fd)
+		fd.close();
+
+	const seen = {};
+
+	for (let line in split(text, '\n')) {
+		const m = match(trim(line), /^([a-z0-9-]+)\|(-?\d+)\|(-?\d+)$/);
+
+		if (m)
+			seen[m[1]] = int(m[3]);
+	}
+
+	const result = [];
+
+	for (let i = 0; i < length(MIRRORS); i++) {
+		const m = MIRRORS[i];
+		const ms = seen[m.id] ?? -1;
+		const row = { id: m.id, label: m.label,
+			url: m.prefix || 'https://github.com/', family: m.family ?? null,
+			ms: ms, ok: ms >= 0 };
+
+		push(result, row);
+	}
+
+	return { ok: true, probe: target, mirrors: result };
+}
+
+function cancel() {
+	/* Stop the detached helper and its uclient-fetch child. The bracket trick
+	 * keeps the pattern from matching this very shell, and the output path
+	 * scopes the match to our own transfer. */
+	const fd = popen("for pid in $(pgrep -f 'uclient-[f]etch.*naoki66-ota'); do " +
+	                 "kill -9 \"$pid\" 2>/dev/null; done; " +
+	                 "killall naoki66-ota-fetch 2>/dev/null; exit 0", 'r');
+
+	if (fd)
+		fd.close();
+
+	const st = read_json_file(DOWNLOAD_FILE);
+
+	if (st) {
+		if (st.path)
+			unlink(st.path);
+		if (st.result)
+			unlink(st.result);
+	}
+
+	unlink(DOWNLOAD_FILE);
+
+	return { ok: true };
+}
+
+/* Define before upgrade(): ucode captures functions at declaration time. */
+function preserve_config_epoch() {
+	const epoch = device_info().config_epoch;
+	const value = '' + (epoch ?? 0) + '\n';
+	try {
+		writefile(CONFIG_EPOCH_FILE, value);
+		return readfile(CONFIG_EPOCH_FILE) === value;
+	}
+	catch (e) {
+		return false;
+	}
+}
+
+function upgrade(params) {
+	const st = download_status();
+
+	if (st.state !== 'done')
+		return { ok: false, error: '固件尚未下载完成' };
+
+	const cur = device_info();
+	if (st.variant !== cur.variant || !matches_firmware(st.name, cur) ||
+	    st.path !== DOWNLOAD_DIR + '/' + st.name ||
+	    !match(st.sha256 ?? '', /^[0-9a-f]{64}$/))
+		return { ok: false, error: '固件类型或设备不匹配，请重新下载对应版本' };
+	/* Rehash the actual file and inspect its embedded identity immediately
+	 * before flashing; a stale result file or renamed image is insufficient. */
+	const hashfd = popen('sha256sum ' + shellquote(st.path), 'r');
+	const hash = hashfd ? split(trim(hashfd.read('all') ?? ''), /\s+/)[0] : '';
+	if (hashfd) hashfd.close();
+	if (hash !== st.sha256)
+		return { ok: false, error: '固件 SHA256 校验失败，请重新下载' };
+	const metafd = popen('fwtool -q -i /dev/stdout ' + shellquote(st.path), 'r');
+	const rawmeta = metafd ? metafd.read('all') : null;
+	if (metafd) metafd.close();
+	let meta = null;
+	try { meta = json(rawmeta ?? ''); } catch (e) { meta = null; }
+	if (!image_metadata_matches(meta, cur))
+		return { ok: false, error: '固件内嵌类型不匹配，已停止 OTA' };
+
+	if (st.policy_version !== 1 || type(st.config_policy) !== 'object')
+		return { ok: false, error: '升级兼容性规则已更新，请重新下载固件后再升级' };
+
+	/* Recheck the downloaded image's own metadata, never a newer release that
+	 * may have appeared while it was downloading. */
+	const policy = configuration_policy(device_info().config_epoch, st.config_policy);
+
+	if (policy.wipe && st.wipe !== true)
+		return { ok: false, error: '当前配置兼容性已变化，请重新下载固件并确认升级选项' };
+	const forced = params?.keep_config === true || params?.keep_config === 1 ||
+		params?.keep_config === '1' || params?.keep_config === 'true';
+	const declined = params?.keep_config === false || params?.keep_config === 0 ||
+		params?.keep_config === '0' || params?.keep_config === 'false';
+	const keep = forced ? true : (policy.wipe ? false : !declined);
+	const flag = keep ? '' : '-n ';
+	const testfd = popen('/sbin/sysupgrade -T ' + flag + shellquote(st.path) + ' >/dev/null 2>&1; echo $?', 'r');
+	const testcode = testfd ? trim(testfd.read('all') ?? '') : '';
+	if (testfd) testfd.close();
+	if (testcode !== '0')
+		return { ok: false, error: '固件未通过设备及分区兼容性检查，已停止 OTA' };
+
+	if (keep && !preserve_config_epoch())
+		return { ok: false, error: '无法记录当前配置兼容代号，已停止升级，请重试或选择不保留配置' };
+	const cmd = sprintf('/sbin/sysupgrade %s%s >/tmp/naoki66-ota-upgrade.log 2>&1 &',
+		flag, shellquote(st.path));
+	const fd = popen(cmd, 'r');
+
+	if (fd)
+		fd.close();
+
+	return { ok: true, reboot: true, keep_config: keep };
+}
+
+function local_image(path) {
+	return type(path) === 'string' && match(path, /^\/tmp\/naoki66-ota-manual-[0-9a-f]{8}\.bin$/);
+}
+
+function local_upgrade(params) {
+	const path = params?.path;
+	const image = local_image(path) ? stat(path) : null;
+	if (image?.type !== 'file' || !image.size || type(params.keep_config) !== 'bool')
+		return { ok: false, error: '未找到有效的本地固件，请重新上传。' };
+
+	if (params.keep_config && !preserve_config_epoch())
+		return { ok: false, error: '无法记录当前配置兼容代号，已停止升级，请重试或选择不保留配置' };
+
+	/* A foreground file.exec is killed by rpcd's command timeout, which can
+	 * expire while sysupgrade is still saving configuration. Close stdin and
+	 * redirect both outputs before returning the launch acknowledgement. */
+	const cmd = sprintf('exec 9>%s || exit; ' +
+		'flock -n 9 || { echo busy; exit; }; ' +
+		'if pidof sysupgrade >/dev/null || pidof upgraded >/dev/null; then echo busy; exit; fi; ' +
+		'rm -f %s && exec 8>%s || exit; ' +
+		'( trap "" HUP; /sbin/sysupgrade %s%s; echo $? > %s ) </dev/null >&8 2>&1 & echo started',
+		shellquote(RUN_DIR + '/naoki66-ota-local-flash.lock'),
+		shellquote(path + '.rc'), shellquote(path + '.log'),
+		params.keep_config ? '' : '-n ', shellquote(path), shellquote(path + '.rc'));
+	const proc = popen(cmd, 'r');
+	let state;
+	if (proc) {
+		state = trim(proc.read('all') ?? '');
+		proc.close();
+	}
+	if (state === 'started')
+		return { ok: true };
+	return { ok: false, error: state === 'busy' ? '设备已有升级任务在运行。' : '无法启动后台刷写任务。' };
+}
+
+function local_upgrade_status(params) {
+	const path = params?.path;
+	if (!local_image(path))
+		return {};
+	const code = trim(readfile(path + '.rc') ?? '');
+	return match(code, /^\d+$/) ? { code: int(code) } : {};
+}
+
+const methods = {
+	status: { force: 'Boolean' },
+	notice: {},
+	cached_status: {},
+	download: { mirror: 'String', name: 'String', wipe: 'Boolean' },
+	download_status: {},
+	mirrors: {},
+	cancel: {},
+	upgrade: { keep_config: 'Boolean' },
+	local_upgrade: { path: '', keep_config: false },
+	local_upgrade_status: { path: '' }
+};
+
+const argv = ARGV ?? [];
+
+if (argv[0] === 'list') {
+	print(sprintf('%J\n', methods));
+}
+else if (argv[0] === 'call') {
+	const method = argv[1] ?? '';
+	/* Only the detached refresh spawned by schedule_check() passes this. */
+	const background = argv[2] === 'bg';
+	let params = {};
+
+	/* rpcd hands the JSON parameters over on stdin; /dev/stdin is read the
+	 * same way the other ucode backends in this feed do it. */
+	try {
+		const raw = readfile('/dev/stdin');
+
+		if (raw)
+			params = json(raw) ?? {};
+	}
+	catch (e) {
+		params = {};
+	}
+
+	let result;
+
+	try {
+		switch (method) {
+		case 'status':
+			result = check(params.force === true || params.force === 1 ||
+				params.force === '1', background);
+			break;
+		case 'notice':
+			result = notice();
+			break;
+		case 'cached_status':
+			result = cached_status();
+			break;
+		case 'download':
+			result = download(params);
+			break;
+		case 'download_status':
+			result = download_status();
+			break;
+		case 'mirrors':
+			result = mirrors();
+			break;
+		case 'cancel':
+			result = cancel();
+			break;
+		case 'upgrade':
+			result = upgrade(params);
+			break;
+		case 'local_upgrade':
+			result = local_upgrade(params);
+			break;
+		case 'local_upgrade_status':
+			result = local_upgrade_status(params);
+			break;
+		default:
+			result = { ok: false, error: '未知方法' };
+		}
+
+		/* Every status-shaped reply carries the row set of the self-hosted
+		 * lines. The page renders the table from this instead of waiting for
+		 * mirrors(), so those rows exist even when the probe is still running
+		 * (or failed): without it a slow or blocked probe left the table
+		 * showing only the static gh-proxy rows. */
+		if (method === 'status' || method === 'notice' ||
+		    method === 'cached_status') {
+			if (type(result) === 'object' && result != null &&
+			    type(result) !== 'array')
+				result.self_lines = self_line_summary();
+		}
+	}
+	catch (e) {
+		result = { ok: false, error: '' + e };
+	}
+
+	print(sprintf('%J\n', result));
+}

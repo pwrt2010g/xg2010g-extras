@@ -1,0 +1,30 @@
+{
+	"luci-app-airoha-npu": {
+		"description": "Grant access to Airoha NPU status",
+		"read": {
+			"ubus": {
+				"luci.airoha_npu": [
+					"getStatus",
+					"getSensors",
+					"getEthernetPorts",
+					"getPpeEntries",
+					"getTokenInfo",
+					"getFrameEngine",
+					"getOverclockBoot",
+					"getNpuCores"
+				]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.airoha_npu": [
+					"setGovernor",
+					"setMaxFreq",
+					"setOverclock",
+					"setOverclockBoot",
+					"clearOcBootGuard"
+				]
+			}
+		}
+	}
+}

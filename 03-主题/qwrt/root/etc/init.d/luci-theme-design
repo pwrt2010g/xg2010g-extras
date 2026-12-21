@@ -1,0 +1,27 @@
+#!/bin/sh /etc/rc.common
+# 开机确保 design 主题生效。
+# 只干预一次（写 /etc/.theme_defaulted 标记）；之后用户自己换主题不再被改回。
+#
+# 这里刻意用 start() 而不是 boot()：rc.common 里 boot() 的默认实现就是
+# 转调 start()，所以无论 procd 开机时传的是 boot 还是 start 都能执行到。
+# 反过来只写 boot() 的话，若被调用成 start 就会落进 rc.common 的空 start()。
+
+START=99
+
+start() {
+	# 已经干预过一次，之后尊重用户的选择
+	[ -f /etc/.theme_defaulted ] && return 0
+
+	# Design 主题若未注册则补注册，否则下面的 mediaurlbase 会指向不存在的主题
+	uci -q get luci.themes.Design >/dev/null 2>&1 || {
+		uci set luci.themes.Design='/luci-static/design'
+		uci commit luci
+	}
+
+	[ "$(uci -q get luci.main.mediaurlbase)" = "/luci-static/design" ] || {
+		uci set luci.main.mediaurlbase='/luci-static/design'
+		uci commit luci
+	}
+
+	touch /etc/.theme_defaulted
+}

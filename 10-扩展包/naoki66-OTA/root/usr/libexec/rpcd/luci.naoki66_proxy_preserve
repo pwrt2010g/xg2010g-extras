@@ -1,0 +1,35 @@
+#!/usr/bin/ucode
+'use strict';
+
+import { readfile, popen, stat } from 'fs';
+
+function status() {
+	if (!stat('/usr/libexec/naoki66-proxy-preserve'))
+		return { available: false, error: '当前固件未安装升级保留组件。' };
+	let pipe = popen('/usr/libexec/naoki66-proxy-preserve status', 'r');
+	if (!pipe)
+		return { available: true, error: '无法读取升级保留状态' };
+	let output = pipe.read('all');
+	let result = pipe.close();
+	if (result != 0)
+		return { available: true, error: '保留程序状态检查失败' };
+	let data;
+	try {
+		data = json(output);
+		data.available = true;
+		data.last = json(readfile('/etc/naoki66-proxy-preserve-status.json') ?? 'null');
+	}
+	catch (e) {
+		return { available: true, error: '保留程序返回的数据无效' };
+	}
+	return data;
+}
+
+switch (ARGV[0]) {
+case 'list':
+	print({ status: {} });
+	break;
+case 'call':
+	print(ARGV[1] == 'status' ? status() : { error: 'Unknown method' });
+	break;
+}

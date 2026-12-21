@@ -1,0 +1,91 @@
+SPDX-License-Identifier: CC-BY-SA-4.0
+v21（20261221-ff201fe9）变更说明与实测记录（含主题微调后第二次刷入）
+================================================
+时间：2026-12-21 04:05–04:44（GMT+8）
+现机：192.168.0.1，QWRT 20261221-ff201fe9，内核 6.18.60 #10 SMP Sun Dec 20 20:12:00 UTC 2026
+基线：v20 20261221-ff201fe8
+产物目录：桌面「临时固件」（v18 fe6、v19 fe7、v20 fe8 文件原样保留；未动新版QWRT/PPE全套/文稿/下载/U盘）
+
+一、相对 v20：多了什么 / 少了什么
+  多了（3 组改动，其余全部沿用 v20）：
+  1) 997-A 让桥接流真正不减 TTL / hop_limit（v20 的 997 只判断 NFPROTO_BRIDGE，fw4 只有 inet flowtable，等于没生效）
+     - net/netfilter/nf_flow_table_ip.c（IPv4 492 行 / IPv6 795 行）：
+       守卫改为 `flow_table->type->family != NFPROTO_BRIDGE && !tuplehash->tuple.bridge_path`
+     - drivers/net/ethernet/airoha/airoha_ppe.c：新增 airoha_ppe_flow_is_bridged()
+       （flow_rule meta.ingress_ifindex 与 FLOW_ACTION_REDIRECT 的 egress 设备同为同一 bridge 的 port 才判桥接），
+       命中后清 hwe.ib1 的 AIROHA_FOE_IB1_BIND_TTL（bit24）；路由流不受影响、仍减 1
+  2) 986-03 net: airoha: enable AN7581 QDMA0 LAN SRAM WRED
+     - airoha_eth.c + airoha_regs.h：写 WRED_NORM/DEI_CFG=0x00C398A4、WRED_NORM/DEI_PROB=0x260D0502，
+       CNGST_CFG 置 TXQ_CNGST_WRED_EN(bit28)
+     - 实测：0x1fb550a0=0xF00700FA；0x1fb55090/94=0x00C398A4；0x1fb54080/84=0x260D0502；WAN 0x1fb570a0 仍 0xE00700FA
+  3) 自定义默认主题（design，绿）只改 qwrt 自己，其它主题未动：
+     - /www/luci-static/design/js/style.js：去掉侧栏「常用」「管理」两个分组小字（GROUPS={}）；
+       并隐藏侧栏「控制面板」（Dashboard 别名菜单项）：removeMenuItems() 删除 #mainmenu 中 a[data-title="Dashboard"] 的 li
+       （首页仍可点顶部导航栏主页图标进入；style.js 4446 B md5 2753590ed518aefc695f13de9705c812）
+     - 主题名 Design→qwrt：rootfs /etc/config/luci `option qwrt '/luci-static/design'`；
+       现机保留设置刷入后若又出现 Design 键，用 `uci del luci.themes.Design; uci commit luci` 清掉即可
+  少了（仅界面文字，功能无缺失）：
+  - 少了 v20 侧栏的「常用」「管理」分组小字、「控制面板」菜单项、「Design」主题名（变 qwrt）。
+  - 其余 v20 全部内容（v20 所有补丁/模块/页面/iStore/主题/默认值）一项不少：
+    rootfs 与 v20 清单差异仅 etc/openwrt_release、etc/openwrt_version、etc/banner、usr/lib/os-release、
+    etc/config/luci、www/luci-static/design/js/style.js、lib/modules/6.18.60/nf_flow_table.ko；软链权限 381/381 一致。
+
+二、产物与哈希（第二次刷入最终版）
+  Image-v21.bin 14,088,200 B md5 d6ee7325f087baea8c2c87eaa7177517（与第一次相同，内核未变）
+  kernel-v21.gz 5,676,062 B md5 0d23ea8636d5b0d73f7214dcf4a534fa
+  nf_flow_table.ko 58,952 B md5 932256a6ce815d78b14941f461cbd18a
+  nf_flow_table_inet.ko c1ce5ba8419d653889e13f6040c43ab3（未重编）
+  nft_flow_offload.ko a271ba8f65c4f1ad0508ac20d0f38387（未动）
+  rootfs 43,823,104 B md5 9972c4b156ef6d51b88c1571bacc50ad（4046 条、381 软链；diff 仅上述 7 文件）
+  固件 itb 49,538,316 B md5 539d9cb4eae745ccee124b25203219e3
+    sha256 63041846cc67cfdbc006ac9df75bae55e7847bfbcf9c8ef4170ee92e242b3b08
+    （fwtool 元数据 version/revision=20261221-ff201fe9）
+  check-20261221-ff201fe9-on-router.sh md5 5e92a96b34e015076e4fadbf0771dc72
+  check-fe9-result-live.txt PASS=152 FAIL=0
+
+三、刷机（两次，均保留设置 sysupgrade -v）
+  - 第一次 04:17→04:19 上线（997-A + 986-03 + 主题第一版：去常用/管理 + 改名 qwrt）
+  - 第二次 04:36→04:38 上线（仅 rootfs 换 style.js：新增隐藏侧栏「控制面板」菜单项；内核/模块不变）
+  - 每次刷后 airoha-oc.conf 被重置为 1200，均按刷前快照恢复 1400/performance（md5 5d2de23f…）；
+    配置 md5 与刷前一致（pon 5b347ec4… / network 8af7e00e… / firewall 97d7a37c… / mwan3 f368da76… / dhcp 0de3a35f…）
+  - 现机状态：三拨 pppoe-wan(198.51.100.15)/wan1(.242)/wan2(.43) UP（刷后重拨 IP 可能变）、mwan3 6 online；
+    自检 152 项全 PASS（v20 原 138 项全部保留，仅 4 条断言更新为 v21 版本/内核#10/模块 932256a6/style.js 2753590e；
+    另加 14 项：986-03 寄存器 6 项 + 主题 8 项）
+  - 三项加速开关：firewall flow_offloading=1 / flow_offloading_hw=1 / onu-internet offload=1；bridge 6 sysctl=1
+  - flow_stats: hardware（9999-49 生效）；PSE_FC_CFG=0x00A102EB（bit22=0）；PSE_SHARE_BUF_STA=0x00002F20；
+    /tmp/pse-buffer-guard.log 本轮无告警
+  - 加速流阈值：S11ppe-bind-rate/S99qacore-fix 开机写 ppe_bind_rate=2；模块参数读回=2；
+    ppe0/ppe1 bind_rate=00020002（l2b=2 l3=2）
+  - RNG：rng_current=1faa1000.rng、entropy=256；测试后 nft 表恢复 fw4/mwan3/dnsmasq 三张；
+    10.254.97/98 路由/邻居/pon0.816ad*/p816mac0/conntrack 全清
+
+四、第二次刷入后复测结果（04:39–04:45）
+  [1] 桥接 TTL（有线 .100→.249:9999，100 包 @10ms）：tcpdump 抓到 34 条 ttl 全部 64（含 ICMP 引用内层）；
+      PPE `BND IPv4 5T … ib1=6000008f`（bit24 清），[HW_OFFLOAD]；路由流仍 64→63
+  [2] 三拨并发（6 作业 limit-rate 3m；ustc 403 不计）：
+      有线：5×200（2×16.47MB + 3×40.9MB 量级）；BND IPv4 5T sid 65fd=3 / 88e5=5 / 8f07=20；HW_OFFLOAD 28；
+            IPv4 5T total=176 bound=64；drops 12 类全 0
+      WiFi(en0→Archer NAT .128)：5×200；BND sid 65fd=4 / 88e5=5 / 8f07=17；orig=.128 8 条；HW_OFFLOAD 29；
+            IPv4 5T total=160 bound=52；drops 全 0
+  [3] 2 层 VLAN 路由模拟（802.1ad/816 + 802.1q/100，10.254.98.1:45684，150 包）：
+      有线 ib1=612200cc、WiFi ib1=612200ce，vlan=816,100，HW_OFFLOAD，drops 0
+  [4] 2 层 VLAN+macvlan 路由模拟（p816mac0 MAC 00:00:5e:00:53:12，10.254.97.1:45685，150 包）：
+      有线 ib1=612200d0、WiFi ib1=612200d2，eth …22:85，HW_OFFLOAD，drops 0
+  [5] 4 流并发（huaweicloud ls-lR.gz ×4，limit-rate 4m）：
+      有线：4×200；CPU 0% usr / 2% sys / 97% idle；HW_OFFLOAD 24；IPv4 5T total=165 bound=58
+      WiFi：4×200；CPU 0% usr / 6% sys / 93% idle；HW_OFFLOAD 27；IPv4 5T total=181 bound=52
+  [6] 986-03 寄存器复读：0x1fb550a0=0xF00700FA、0x1fb55090/94=0x00C398A4、0x1fb54080/84=0x260D0502；
+      WAN 0x1fb570a0=0xE00700FA（未受 986-03 影响）
+  [7] 主题：/www/luci-static/design/js/style.js 与 /rom 同为 2753590e…（含 removeMenuItems 隐藏 Dashboard 菜单项）；
+      luci.themes 仅 pwrt2010g/Maofan/qwrt 等，无 Design；naoki66/Maofan/Bootstrap 文件未动
+
+五、桌面「临时固件」v21 文件清单
+  pwrt2010g-XG2010G-20261221-ff201fe9-airoha-an7581-gemtek_xg2010g-ubi-squashfs-sysupgrade.itb
+    （md5 539d9cb4eae745ccee124b25203219e3 / sha256 63041846cc67cfdbc006ac9df75bae55e7847bfbcf9c8ef4170ee92e242b3b08）
+  同名 .md5 / .sha256
+  check-20261221-ff201fe9-on-router.sh（md5 5e92a96b34e015076e4fadbf0771dc72）
+  check-fe9-result-live.txt（PASS=152 FAIL=0）
+  v21-变更说明与实测记录.txt（本文件）
+  v21-PPE天花板实测.txt
+  v21-997桥接TTL实测报告.txt
+  v18 fe6 / v19 fe7 / v20 fe8 全部文件原样保留。

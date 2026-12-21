@@ -1,0 +1,12 @@
+SPDX-License-Identifier: CC-BY-SA-4.0
+MD5 (/nf_flow_table.ko) = 932256a6ce815d78b14941f461cbd18a        (58,952 B，v21 重编：997-A 桥接守卫；路径 /lib/modules/6.18.60/nf_flow_table.ko)
+MD5 (/nf_flow_table_inet.ko) = c1ce5ba8419d653889e13f6040c43ab3  (6,744 B，v20 重编后未变；路径 /lib/modules/6.18.60/nf_flow_table_inet.ko)
+MD5 (/nft_flow_offload.ko) = a271ba8f65c4f1ad0508ac20d0f38387     (8,728 B，v20 起未变；路径 /lib/modules/6.18.60/nft_flow_offload.ko)
+MD5 (/macvlan.ko) = 164fa58e0c4c7d5167abb39d9d2b14c0             (33,368 B，未变；路径 /lib/modules/6.18.60/macvlan.ko)
+MD5 (/air_en8811h.ko) = 3f8f47de6b66d94f5ed4d36fe51c6345          (21,576 B，v14 最终版未变；lan3 EN8811H LED 默认规则；路径 /lib/modules/6.18.60/air_en8811h.ko)
+MD5 (/fw4.uc) = a6e0f4137f7fdd1a3dba324325c7ae87                  (93,305 B，未变；路径 /usr/share/ucode/fw4.uc)
+MD5 (/en7581_npu_rv32.bin) = 3570aec2adad5ef5ab647316b0863bc8     (120,272 B，fw 1456.62，未变；路径 /lib/firmware/airoha/en7581_npu_rv32.bin)
+
+v21（20261221-ff201fe9）变化：内核 Image 14,088,200 B md5 d6ee7325f087baea8c2c87eaa7177517（#10 SMP Dec 20 20:12:00 UTC 2026）；
+nf_flow_table.ko 重编（997-A，58,888→58,952 B）；nf_flow_table_inet.ko / nft_flow_offload.ko / macvlan.ko /
+air_en8811h.ko / fw4.uc / en7581_npu_rv32.bin 与 v20 逐字节相同（此处已更新为当前现役 v21 版本）。

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Run before sysupgrade's 10_disable_services and before proxy startup.
+/usr/libexec/naoki66-proxy-preserve restore

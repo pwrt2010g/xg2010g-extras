@@ -1,0 +1,65 @@
+SPDX-License-Identifier: CC-BY-SA-4.0
+QWRT XG2010G 20261218-ff201fe3（v15）编译与打包记录
+====================================================
+日期：2026-12-18 18:20–20:12（GMT+8）
+基线：v14 / 20261218-ff201fe2 源码树与 rootfs-tree
+
+一、构建环境
+- 内核编译：Docker 镜像 zwrt-build:bookworm（aarch64，Debian gcc 12.2.0-14+deb12u1、GNU ld 2.40）；
+  命令：make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j10 Image（工作树挂载 /kwork/linux-6.18.60-v6，日志 build-v15.log）。
+- 打包：新建 Docker 镜像 zwrt-pack:bookworm（加装 u-boot-tools 2023.01 mkimage、zlib1g-dev、liblzma-dev、zopfli）；
+  rootfs 使用 OpenWrt 同版 squashfs-tools 4.7.5（mksquashfs4 / unsquashfs4，hostbin 目录）；fwtool 用 alpine:3.20 + libgcc（zwrt-musl:alpine）运行 rootfs 内 aarch64 musl fwtool。
+- 注意：macOS 盘不能直接 make modules；跨机用 build 容器挂载 /kwork（OrbStack orb run -m build 内无 OpenWrt 工具链，仅备用）。
+
+二、内核修改与编译
+- 修改文件：linux-6.18.60-v6/drivers/net/ethernet/airoha/airoha_ppe.c
+  v14 基线 md5 52a05f026568445f541ddc356e7bdfab（备份 airoha_ppe.c.pre-v15）
+  v15 改后 md5 4c29b5fd2ed5ebcc35d1e5c1c83b0aa5（文件 mtime 19:28:42）
+- 改动：airoha_ppe_foe_flow_stats_update() 的 if (!npu->stats) return; 之后直接 return;（禁流改道 PSE 端口6/CDM3/NPU），
+  diff 见同目录 v15-vs-v14-kernel.diff（19 行，1 文件 1 hunk，patch -p1 --dry-run 对 v14 源码干净通过 rc=0）。
+- 因工具链 gcc 版本变化触发全量重编（约 1500 个 CC，无 modify 冲突）；.config 相对 v14 仅 35 行 CC 版本相关差异。
+- airoha_ppe.o 编译时间 19:30:35 晚于源码修改 19:28:42，确认改动编入；符号 airoha_ppe_foe_commit_entry.constprop.0 @ ffffffc0805dd718。
+- 产物：
+  Image-v15.bin 14,088,200 B  md5 a271971c7dcf64e0ee33dcafe50d476d  sha256 f43a49c98652c8edd962f29ad48f61c2e5ede0a0c87a5d4da63bebf6a4dd7361
+  内核版本串：Linux version 6.18.60 (root@2b422f9642c2) #6 SMP Fri Dec 18 11:30:48 UTC 2026
+  压缩：zopfli -c --i15 Image-v15.bin → kernel-v15.gz 5,674,821 B md5 661817d3368d365d47f23cb77258afff sha256 be20bef74e8cd0be1362acca453ddea64296049d06337b6893e373b6eb0fb4d3
+  校验：gzip -t OK；解压 md5 = Image md5。（曾误对已 gzip 文件再 zopfli，已纠正为对原始 Image 压。）
+
+三、rootfs-tree（v14 tree 基础上）
+- 备份（/tmp/kwork/backup-pre-v15/）：旧 rpcd luci.airoha_npu eafdcdb23b748553573fb8d133477d06（54,961B）、旧 acl 85dc9f503cce873713f2b27609d6bf15（412B）。
+- 更新：
+  usr/libexec/rpcd/luci.airoha_npu                56,886 B 755  a15f140ae81e57b70350dff942edc350（+getNpuCores）
+  usr/share/rpcd/acl.d/luci-app-airoha-npu.json   500 B   644  4b07ae6171bddf600156208ae580e348（read +getNpuCores）
+  usr/share/luci/menu.d/luci-app-npu-cores.json   209 B   644  9f15de8eac0b943f522c0ccf8394c89e（新增）
+  www/luci-static/resources/view/airoha_npu/cores.js 18,871 B 644 5f06776dcf87f8f18a2a595eefa8345a（新增）
+- 版本文件 → 20261218-ff201fe3：etc/openwrt_version、etc/openwrt_release、usr/lib/os-release（etc/os-release 符号链接）、etc/banner。
+  现机实测 md5：openwrt_version 8f20a940…、openwrt_release d1be3f22…、os-release 5261fbd9…、banner 9ee299a1…。
+- 事故/注意：曾用 perl -pi 误把 etc/os-release 符号链接替换为普通文件，已恢复为 → ../usr/lib/os-release 的符号链接；
+  恢复后链接存储权限为 755（原 777），Linux 忽略符号链接权限，对运行无影响，未为此重打固件。
+- 打包命令（同 v14）：
+  mksquashfs4 /kwork/rootfs-tree /kwork/rootfs-20261218-ff201fe3.bin -noappend -comp xz -b 1048576 -no-xattrs -all-root -processors 10 -p "/dev/console c 600 0 0 5 1"
+- 产物：rootfs-20261218-ff201fe3.bin 42,086,400 B  md5 4f278b0d62424c60dde4ca1f74fd0d21
+        sha256 9d2e5c07ea7e25c3350a8e6c9f8717411c03ac2fed54f5a521a4bcc8dd398452
+- 校验：unsquashfs4 -ll 3884 条（v14 3882 条）；与 v14 对比差异仅 +2 新文件、rpcd/acl、4 版本文件、若干目录/console 时间戳、os-release 权限位、firewall 目录 inode 数变化（内容一致）。
+  另：根文件系统内 etc/firewall 内容与 v14 相同（live 上 live 文件 md5 97d7a37c… 与 v14 原版仅 include 段顺序差异，系配置生成顺序）。
+
+四、FIT 打包
+- its：qwrt-20261218-ff201fe3.its（模板同 v14：kernel-v15.gz + new_at_v7a.dtb 32,482B + rootfs-20261218-ff201fe3.bin；load/entry 0x80200000，crc32+sha1 哈希）。
+- 元数据：curmeta-20261218-ff201fe3.json（由 v14 元数据改版本号生成，md5 07b92e1a…）。
+- 命令：
+  mkimage -E -B 0x1000 -f qwrt-20261218-ff201fe3.its pwrt2010g-XG2010G-20261218-ff201fe3-airoha-an7581-gemtek_xg2010g-ubi-squashfs-sysupgrade.itb
+  fwtool -I curmeta-20261218-ff201fe3.json <itb>
+- 产物：47,801,484 B（755） md5 0cfb37d6ae705e5b051c0c9ea981f3e4
+        sha256 6119ae74b297a2f83ea5c69e121c778c741e8712678e290a98d767b72cc5977e
+- 校验：FIT 卷 47,996,928 B 余量 195,444 B；内嵌 kernel（偏移 4096）逐字节相等；内嵌 hsqs（偏移 5,713,920）与新 rootfs bin 逐字节相等；
+  FIT crc32 kernel 9658cb55 / dtb 5aa7b94a / rootfs 552148d1（rootfs sha1 60ccb478b086e34dfa5dafe8fa674a1219b9936d）；
+  fwtool -i 提取元数据与源 cmp 一致；sysupgrade -T → Signature check OK。
+- 教训：fwtool 参数顺序必须是 `fwtool -i <out.json> <firmware>` / `fwtool -I <meta.json> <firmware>`；顺序颠倒会把固件原地截断为 0 字节（本次曾误伤 v14 itb，已从 ~/firmware/1203-macvlan 归档恢复 md5 5389a47e…）。
+
+五、刷机与现机验证
+- 19:55 左右 `sysupgrade -T /tmp/fw-fe3.itb` → Signature check OK；`nohup sysupgrade -v /tmp/fw-fe3.itb &`（保留配置；未用 -n）。
+- 20:00:31 上线：version 20261218-ff201fe3，uname `6.18.60 #6 SMP Fri Dec 18 11:30:48 UTC 2026`。
+- 保留配置核对：shadow 9104d9af…、pon 5b347ec4…、network 8af7e00e…、rc.local 38496f00… 保留；firewall flow_offloading=1/1；
+  `/etc/airoha-oc.conf` 因不在 keep 列表被重置为默认 OC_MHZ=1200，已恢复 live 1400/performance/1200000 并 restart（日志 PLL=1400MHz temp=65C）。
+- 自检 06-验证脚本/check-20261218-ff201fe3-on-router.sh → RESULT: PASS=59 FAIL=0（20:01 与压测后 20:11 两次）。
+- 压测：见 07-复测记录-20261218-ff201fe3/lan2压测汇总.txt（180s、30.40GiB 下载 + 2.53GiB 上传、无重启、P6 全空、PSE 峰值 1.2%）。

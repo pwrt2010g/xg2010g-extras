@@ -1,0 +1,218 @@
+#!/bin/sh
+# LuCI 后端：PON 口灯模式
+# 只读写 /etc/config/ponled，灯的实际效果由 /usr/bin/ponledd.lua 守护进程执行。
+# 保存后重启守护，并回读内核里的真实状态，确认生效了才返回 ok —— 不给假成功。
+
+. /usr/share/libubox/jshn.sh
+
+CFG=/etc/config/ponled
+LED_ONLINE=/sys/class/leds/green:wan-online
+
+ensure() {
+	[ -f "$CFG" ] || {
+		uci set ponled.main=ponled
+		uci set ponled.main.enabled='1'
+		uci set ponled.main.mode='signal'
+		uci set ponled.main.aggregate='0'
+		uci set ponled.main.netdev='pon0'
+		uci set ponled.main.agg_pattern='pppoe-'
+		uci commit ponled
+	}
+}
+
+# 某个网卡的当前触发器（取 [xxx] 里的内容）
+cur_trigger() {
+	sed -n 's/.*\[\(.*\)\].*/\1/p' "$LED_ONLINE/trigger" 2>/dev/null
+}
+
+dev_exists() {
+	[ -n "$1" ] && [ -d "/sys/class/net/$1" ]
+}
+
+dev_kind() {
+	case "$1" in
+		pon*)   echo pon ;;
+		pppoe*) echo pppoe ;;
+		*)      echo other ;;
+	esac
+}
+
+dev_up() {
+	# PPP 接口的 operstate 恒为 unknown，不能用它，改看 ip link 的 UP 标志
+	ip -o link show dev "$1" 2>/dev/null | grep -qE '<[^>]*UP' && echo 1 || echo 0
+}
+
+# ---------- 一次采样所有接口的速率（只 sleep 一次，避免 N 秒）----------
+snapshot_all() {
+	# $1 = 输出文件
+	: > "$1"
+	for n in $(ls /sys/class/net); do
+		local r t
+		r=$(cat "/sys/class/net/$n/statistics/rx_bytes" 2>/dev/null)
+		t=$(cat "/sys/class/net/$n/statistics/tx_bytes" 2>/dev/null)
+		[ -n "$r" ] && [ -n "$t" ] && echo "$n $r $t" >> "$1"
+	done
+}
+
+do_list_devices() {
+	local a b n n1 r1 t1 r2 t2 dr dt kind up
+	a=/tmp/.ponled_a.$$
+	b=/tmp/.ponled_b.$$
+	snapshot_all "$a"
+	sleep 1
+	snapshot_all "$b"
+
+	local items="" agg_rx=0 agg_tx=0 agg_n=0 agg_names=""
+	local pattern
+	pattern=$(uci -q get ponled.main.agg_pattern)
+	[ -n "$pattern" ] || pattern=pppoe-
+
+	for n in $(cut -d' ' -f1 "$a" 2>/dev/null); do
+		n1=$(grep -m1 "^$n " "$b" 2>/dev/null)
+		r1=$(grep -m1 "^$n " "$a" | cut -d' ' -f2)
+		t1=$(grep -m1 "^$n " "$a" | cut -d' ' -f3)
+		r2=$(echo "$n1" | cut -d' ' -f2)
+		t2=$(echo "$n1" | cut -d' ' -f3)
+		[ -n "$r2" ] && [ -n "$t2" ] || continue
+		dr=$((r2 - r1)); dt=$((t2 - t1))
+		[ "$dr" -lt 0 ] && dr=0
+		[ "$dt" -lt 0 ] && dt=0
+		kind=$(dev_kind "$n")
+
+		case "$kind" in
+			pon|pppoe)
+				up=$(dev_up "$n")
+				items="$items${items:+,}{\"name\":\"$n\",\"kind\":\"$kind\",\"up\":$up,\"rx\":$dr,\"tx\":$dt}"
+				;;
+		esac
+
+		case "$n" in
+			$pattern*)
+				agg_rx=$((agg_rx + dr))
+				agg_tx=$((agg_tx + dt))
+				agg_n=$((agg_n + 1))
+				agg_names="$agg_names${agg_names:+,}\"$n\""
+				;;
+		esac
+	done
+
+	rm -f "$a" "$b"
+
+	printf '{"devices":[%s],"aggregate":{"pattern":"%s","count":%d,"rx":%d,"tx":%d,"names":[%s]}}\n' \
+		"$items" "$pattern" "$agg_n" "$agg_rx" "$agg_tx" "$agg_names"
+}
+
+# ---------- 状态 ----------
+do_get_status() {
+	local mode agg dev pattern optical reg running enabled trig dname
+	ensure
+	mode=$(uci -q get ponled.main.mode);      [ -n "$mode" ] || mode=signal
+	agg=$(uci -q get ponled.main.aggregate);  [ -n "$agg" ]  || agg=0
+	dev=$(uci -q get ponled.main.netdev);     [ -n "$dev" ]  || dev=pon0
+	pattern=$(uci -q get ponled.main.agg_pattern); [ -n "$pattern" ] || pattern=pppoe-
+
+	enabled=$(/etc/init.d/ponled enabled && echo 1 || echo 0)
+	running=$(ps w 2>/dev/null | grep -c '[p]onledd\.lua')
+
+	optical=0
+	reg=0
+	local s
+	s=$(/usr/sbin/ponctl status --json 2>/dev/null)
+	[ -n "$s" ] && {
+		echo "$s" | grep -q '"optical_signal":true' && optical=1
+		echo "$s" | grep -q '"mpcp_state":"registered"' && reg=1
+	}
+
+	trig=$(cur_trigger)
+	dname=$(cat "$LED_ONLINE/device_name" 2>/dev/null)
+	[ -n "$dname" ] || dname=""
+
+	printf '{"mode":"%s","aggregate":"%s","netdev":"%s","agg_pattern":"%s",' \
+		"$mode" "$agg" "$dev" "$pattern"
+	printf '"enabled":%s,"running":%s,"optical":%s,"registered":%s,' \
+		"$enabled" "$running" "$optical" "$reg"
+	printf '"trigger":"%s","device_name":"%s"}\n' "$trig" "$dname"
+}
+
+# ---------- 保存 ----------
+json_result() {
+	printf '{"result":"%s","reason":"%s"}\n' "$1" "$2"
+}
+
+do_set_config() {
+	local mode agg dev reason
+	json_load "$1"
+	json_get_var mode mode
+	json_get_var agg aggregate
+	json_get_var dev netdev
+
+	case "$mode" in signal|traffic|traffic_nosig|traffic_green) ;; *) json_result error "模式取值非法"; return ;; esac
+	case "$agg" in 0|1) ;; *) agg=0 ;; esac
+	case "$mode" in traffic|traffic_nosig|traffic_green) ;; *) agg=0 ;; esac
+
+	if { [ "$mode" = "traffic" ] || [ "$mode" = "traffic_nosig" ] || [ "$mode" = "traffic_green" ]; } && [ "$agg" = "0" ]; then
+		[ -n "$dev" ] || { json_result error "请填写要绑定的接口"; return; }
+		if ! dev_exists "$dev"; then
+			case "$dev" in
+				pppoe*)
+					# 拨号会话可能正好在建，允许先存下来
+					;;
+				*)
+					json_result error "接口 $dev 不存在"
+					return
+					;;
+			esac
+		fi
+	fi
+
+	# 后端不信前端：任何非法字符直接拒绝，避免写进 uci 后内核 EINVAL
+	case "$dev" in
+		*[!a-zA-Z0-9._-]*) json_result error "接口名含非法字符"; return ;;
+	esac
+
+	ensure
+	uci set ponled.main.mode="$mode"
+	uci set ponled.main.aggregate="$agg"
+	[ -n "$dev" ] && uci set ponled.main.netdev="$dev"
+	uci commit ponled
+
+	/etc/init.d/ponled restart >/dev/null 2>&1
+
+	# 回读内核真实状态，确认生效
+	sleep 2
+	local trig dname
+	trig=$(cur_trigger)
+	dname=$(cat "$LED_ONLINE/device_name" 2>/dev/null)
+
+	if { [ "$mode" = "traffic" ] || [ "$mode" = "traffic_nosig" ] || [ "$mode" = "traffic_green" ]; } && [ "$agg" = "0" ]; then
+		if [ "$trig" != "netdev" ]; then
+			json_result error "触发器未能切到 netdev（当前 $trig）"
+			return
+		fi
+		if dev_exists "$dev" && [ "$dname" != "$dev" ]; then
+			json_result error "绑定失败：device_name=$dname，期望 $dev"
+			return
+		fi
+	else
+		if [ "$trig" != "none" ]; then
+			json_result error "孔B 未能交回守护控制（当前 $trig）"
+			return
+		fi
+	fi
+
+	json_result ok ""
+}
+
+case "$1" in
+	list)
+		echo '{"getStatus":{},"listDevices":{},"setConfig":{"mode":"str","aggregate":"str","netdev":"str"}}'
+		;;
+	call)
+		case "$2" in
+			getStatus)   do_get_status ;;
+			listDevices) do_list_devices ;;
+			setConfig)   read -r INPUT; do_set_config "$INPUT" ;;
+			*) echo '{"result":"error","reason":"unknown method"}' ;;
+		esac
+		;;
+esac

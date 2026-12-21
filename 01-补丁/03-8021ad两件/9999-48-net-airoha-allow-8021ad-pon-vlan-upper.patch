@@ -1,0 +1,33 @@
+From: WorkBuddy <workbuddy@local>
+Subject: [PATCH] net: airoha: accept 802.1ad PON VLAN upper in bridge subflow
+
+The PON VLAN uplink special case in airoha_ppe_foe_prepare_bridge_subflow
+only followed a single 802.1Q upper directly over the PON netdev.  The
+PPE hardware and the rest of the driver already handle a 0x88a8 outer
+tag (IB1 VPM=2, FLOW_ACTION_VLAN_PUSH accepts ETH_P_8021AD), so let the
+same PON egress path handle a single 802.1AD VLAN upper too.
+
+---
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -1726,15 +1726,17 @@
+ 	 * GDM netdev, or a DSA user port.
+ 	 */
+ 	egress = (struct net_device *)stack.path[1].dev;
+-	/* Only follow a single 802.1Q upper directly over an AN7581 PON
+-	 * device. The path context already contains the output VLAN.
++	/* Only follow a single 802.1Q/802.1AD upper directly over an AN7581
++	 * PON device. The path context already contains the output VLAN.
+ 	 */
+ 	if (ppe->pon_vlan_flows && stack.num_paths == 3 &&
+ 	    stack.path[1].type == DEV_PATH_VLAN &&
+ 	    stack.path[2].type == DEV_PATH_ETHERNET &&
+ 	    eh->h_proto == htons(ETH_P_PPP_SES) && !skb_vlan_tag_present(skb) &&
+ 	    !is_vlan_dev(skb->dev) && !br_vlan_enabled(master) &&
+-	    ctx.num_vlans == 1 && ctx.vlan[0].proto == htons(ETH_P_8021Q) &&
++	    ctx.num_vlans == 1 &&
++	    (ctx.vlan[0].proto == htons(ETH_P_8021Q) ||
++	     ctx.vlan[0].proto == htons(ETH_P_8021AD)) &&
+ 	    egress && !READ_ONCE(vlan_dev_priv(egress)->nr_egress_mappings)) {
+ 		struct net_device *real = (struct net_device *)stack.path[2].dev;
+ 		struct airoha_gdm_dev *dev = real ? netdev_priv(real) : NULL;

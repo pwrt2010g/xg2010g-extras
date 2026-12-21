@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: gate
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  cleanroom:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: clean-room gates (zero-binary / SPDX / privacy / manifests / syntax)
+        run: bash scripts/check_cleanroom.sh
+      - name: ABI contract static asserts
+        run: gcc -std=c11 -Werror -c tests/contract/contract_abi.c -o /tmp/contract_abi.o
+      - name: assertion tests (manifests / SPDX / privacy / syntax / governance)
+        run: bash tests/run_tests.sh

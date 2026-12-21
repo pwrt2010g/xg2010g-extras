@@ -1,0 +1,32 @@
+{
+	"luci-app-naoki66-ota": {
+		"description": "Grant access to the online firmware update backend",
+		"read": {
+			"ubus": {
+				"luci.naoki66_ota": [ "status", "notice", "cached_status", "download_status", "mirrors" ],
+				"luci.naoki66_proxy_preserve": [ "status" ]
+			},
+			"uci": [ "naoki66-proxy-preserve" ]
+		},
+		"write": {
+			"ubus": {
+				"luci.naoki66_ota": [ "download", "cancel", "upgrade" ]
+			},
+			"uci": [ "naoki66-proxy-preserve" ]
+		}
+	},
+	"luci-app-naoki66-ota-manual": {
+		"description": "Upload and flash a local firmware image through the OTA application",
+		"write": {
+			"cgi-io": [ "upload" ],
+			"file": {
+				"/tmp/naoki66-ota-manual-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].bin": [ "write" ]
+			},
+			"ubus": {
+				"file": [ "remove" ],
+				"luci.naoki66_ota": [ "local_upgrade", "local_upgrade_status" ],
+				"system": [ "validate_firmware_image" ]
+			}
+		}
+	}
+}

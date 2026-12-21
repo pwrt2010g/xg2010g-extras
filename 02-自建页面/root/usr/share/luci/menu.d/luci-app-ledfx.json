@@ -1,0 +1,13 @@
+{
+	"admin/status/ledfx": {
+		"title": "LED 灯效控制器",
+		"order": 17,
+		"action": {
+			"type": "view",
+			"path": "ledfx/effect"
+		},
+		"depends": {
+			"acl": [ "luci-app-ledfx" ]
+		}
+	}
+}

@@ -1,0 +1,116 @@
+SPDX-License-Identifier: CC-BY-SA-4.0
+v20（20261221-ff201fe8）PPE 天花板性能实测记录
+================================================
+时间：2026-12-21 02:05–02:09（GMT+8）
+现机：192.168.0.1，QWRT 20261221-ff201fe8，内核 #9 SMP Sun Dec 20 17:53:00 UTC 2026
+状态：三拨在线（pppoe-wan 198.51.100.16 / pppoe-wan1 198.51.100.15 / pppoe-wan2 198.51.100.17），
+      mwan3 6 online，超频 1400MHz / performance，PSE_FC_CFG=0x00A102EB，PSE_SHARE_BUF_STA=0x00002F20
+测试对象：v20 新增 997 / 9999-33（nf_flow_table.ko）+ 984 / 920-hwrng / 985-MTU / 980 / 9999-23裁剪（Image），
+          v19 基线（982-01/02、983、977、992、993、9999-28、979、flow_stats 禁改道、9999-49、9999-41）保留
+
+一、方案（与 v14/v18/v19 同法）
+  1) 三拨真实流量：Mac（经 lan2/en7 5GBASE-T，192.168.0.x）并发 IPv4 限速下载（aliyun×2、huaweicloud×2、
+     tencent×1、ustc 403 不计），覆盖三线；
+  2) 2 层 VLAN 路由模拟：pon0.816ad(802.1ad/816) → pon0.816ad.100(802.1q/100)，route 10.254.98.0/24，
+     neigh 00:00:5e:00:53:03（permanent），nft simqinq flowtable qft{lan1..4,pon0} flags offload，
+     c1 规则 udp 45684 flow add，fw4 临时 accept；LAN 侧 UDP 150 包；
+  3) 2 层 VLAN + macvlan 路由模拟：p816mac0（macvlan private on pon0.816ad.100，MAC 00:00:5e:00:53:12），
+     route 10.254.97.0/24，neigh 00:00:5e:00:53:04，udp 45685 flow add；LAN 侧 UDP 150 包；
+  4) 真实 4 流并发转发（huaweicloud ls-lR.gz ×4）同步抓 CPU 空闲/硬件卸载连接数。
+  注：flow_stats: hardware 且 v15 起禁软件同步，ppe/entries 与 summary 的 packets/bytes 恒显 0 属预期；
+      卸载以"BND 条目 + conntrack [HW_OFFLOAD]"双重判定（同 v14/v18/v19 口径）。
+
+二、结果
+  [1] 三拨真实 IPv4（6 并发；5 路 200、ustc 403 不计；单路 limit-rate 3m，20s 内约 16.5–40.9 MB，合计约 144.6 MB）
+      结果：job1 200 125.39.155.240 40,934,976 B 3.145 MB/s；job2 200 125.39.155.240 16,501,789 B 3.152 MB/s；
+            job3 200 120.46.2.67 40,935,492 B 3.147 MB/s；job4 200 120.46.2.67 16,501,789 B 3.147 MB/s；
+            job5 403（ustc）；job6 200 119.167.195.199 40,907,896 B 3.147 MB/s。
+      ppe/bind 的 BND IPv4 5T 三线分布（按 pppoe_sid 统计）：
+        sid c667（wan 198.51.100.16）：16 条
+        sid 7037（wan1 198.51.100.15）：2 条
+        sid 2d94（wan2 198.51.100.17）：4 条
+      例：ib1=0x61510085 / 0x2151007a（STATE=2(BIND) / IPv4 5T / VLAN_LAYER=1 / VPM=1 / PPPOE=1），
+          eth=00:00:5e:00:53:14->00:00:5e:00:53:07，vlan=816,0
+      conntrack [HW_OFFLOAD] 实测 24 → 27+ 条。
+      → 三线 PPPoE 单层 VLAN 卸载全部正常（v19 同项为 wan/wan1/wan2 三线 BND）。
+  [2] 2 层 VLAN route 模拟（SIP 192.168.0.128:54434 → 10.254.98.1:45684，150 包）
+      BND IPv4 5T：eth=00:00:5e:00:53:14 -> 00:00:5e:00:53:03  vlan=816,100  ib1=0x612200fe
+        （STATE=2 / UDP / VLAN_LAYER=2 / VPM=2 / PPPOE=0，与 v19 的 ib1=0x612200fe 完全同型）
+      conntrack：[HW_OFFLOAD] mark=16128；慢路径 packets=2 bytes=252，其余在 PPE 内转发。
+      → 802.1ad+802.1q 双层标签 route 卸载正常（9999-23 裁剪版未破坏 VLAN subflow）。
+  [3] 2 层 VLAN + macvlan route 模拟（SIP 192.168.0.128:59763 → 10.254.97.1:45685，150 包）
+      BND IPv4 5T：eth=00:00:5e:00:53:12 -> 00:00:5e:00:53:04  vlan=816,100  ib1=0x61220105
+        （STATE=2 / UDP / VLAN_LAYER=2 / VPM=2 / PPPOE=0，与 v19 的 ib1=0x61220105 完全同型）
+      conntrack：[HW_OFFLOAD]；慢路径 packets=2 bytes=252。
+      → 双层 VLAN 上再叠 macvlan 出口卸载正常。
+  [4] 真实 4 流并发转发（huaweicloud ls-lR.gz ×4，mac4 脚本）
+      4 路全 200，各 40,935,492 B（约 10.0–14.2 MB/s，合计约 163.7 MB）；抓取时：
+      CPU 0% usr / 0% sys / 97% idle / 0% irq / 2% sirq；conntrack [HW_OFFLOAD] 46 条；
+      ppe summary IPv4 5T total 178 / bound 70；offload drops 12 分类全 0。
+  [5] 全局指标
+      offload drops（rule_meta/rule_control/rule_basic/addr_type/action/vlan_action/pppoe_action/ports/
+      invalid_mac/pon_mapping/ppp_uplink/wdma）全 0；
+      ppe0/ppe1 bind_rate=00020002（l2b=2 l3=2）；flow_stats: hardware；
+      PSE_FC_CFG=0x00A102EB（bit22 已清，9999-49 生效）；PSE_SHARE_BUF_STA=0x00002F20；
+      PSE port6 CDM3 OQ=0x00020000；dmesg 无 oops/panic/BUG；
+      /sys/class/misc/hw_random/rng_current=1faa1000.rng（920-hwrng 生效）、entropy_avail=256。
+  [6] 能力项复核
+      - 三层/PPPoE：三拨 BND 三线覆盖（VLAN_LAYER=1/VPM=1/PPPOE=1）
+      - 2 层 VLAN/802.1q+802.1ad：BND ib1=612200fe、61220105（VLAN_LAYER=2/VPM=2）
+      - MAC VLAN：macvlan 共叠 2 层，ib1=61220105（eth …22:85）
+      - 997 / 9999-33：源级核对（nf_flow_table_ip.c:492/795 NFPROTO_BRIDGE 判断；
+        nf_flow_table_path.c:412/421 LOOPBACK_IFINDEX），模块 md5 253d1164… 已替换
+        997 桥接 TTL 已实测：对现固件 inet ft 桥接流无效（TTL 64→63），见 v20-997桥接TTL实测报告.txt
+      - IPv6 5T 双向 BND：02:39 真机补测通过（详见第七节）；
+        路由器三线 IPv6 均 up，pppoe-wan1 本机 IPv6 HTTPS 下载 tuna 40,919,833 B = 200；
+        IPv6 3T 绑定 2 条、IPv6 5T 历史条目 1 条正常
+      - 三项加速开关与超频：自检 138 项全 PASS（含 oc.conf 恢复 1400/performance、S99/K10 链接）
+
+三、清理与复核
+  临时对象全删：nft simqinq 表、fw4 临时 accept 规则、10.254.97/98 路由/邻居、p816mac0、
+  pon0.816ad.100、pon0.816ad、对应 conntrack（-D 10.254.97.1/98.1）、/tmp 临时脚本；
+  nft list tables 恢复为 fw4 / mwan3 / dnsmasq 三张；ip -br link 无 816ad/p816mac；
+  配置 md5 与测前一致：pon 5b347ec4a55cda4f8af5392ef3b905fb、network 8af7e00e0d84d8c048e7c34fff958b56、
+  firewall 97d7a37cb7262ca95fdd89068448cbe0、mwan3 f368da76971da296a7c633c5d2616d31、
+  airoha-oc.conf 5d2de23fcdf3b1b4396a8e443a8b86b0、dhcp 0de3a35f7d6e3ee5660fa532c95b258f；
+  QDMA 拥塞寄存器复位为 0xE00700FA（0x1fb550a0 / 0x1fb570a0）；
+  自检 check-20261221-ff201fe8-on-router.sh 复跑 RESULT: PASS=138 FAIL=0。
+
+四、结论
+  v20 在 v19 基础上合入 997/9999-33/984/920-hwrng/985-MTU/980/9999-23（裁剪）后，
+  PPE 硬件加速能力与 v19 同级且无回退：三拨 IPv4 BND 三线覆盖、2 层 VLAN、2 层 VLAN+macvlan 均正常绑定，
+  drops 全 0，bind_rate=00020002，flow_stats hardware，TRNG 已注册为当前 hwrng；
+  2 个 netfilter 模块重编后哈希：nf_flow_table.ko 253d1164… / nf_flow_table_inet.ko c1ce5ba8…；
+  nft_flow_offload.ko 未动（a271ba8f…）。
+
+五、发布前复核（02:31–02:33 复测，先测后发）
+  [1] 三拨 IPv4 限速并发（同 ppe-live-v4.sh）：5 路 200（job5 ustc 403 不计），BND IPv4 5T 按 sid：
+      c667=15（wan 198.51.100.16）/ 7037=8（wan1 198.51.100.15）/ 4b21=8（wan2 198.51.100.17）三线全覆盖；
+      offload drops 12 类全 0；conntrack [HW_OFFLOAD] 37 条；flow_stats: hardware；bind_rate 00020002。
+  [2] 2 层 VLAN route 模拟：BND IPv4 5T vlan=816,100 ib1=0x612206cf（eth …22:99→00:00:5e:00:53:03），
+      conntrack [HW_OFFLOAD] mark=16128 packets=2 bytes=252；
+  [3] 2 层 VLAN+macvlan route 模拟：BND IPv4 5T eth=…22:85→00:00:5e:00:53:04 vlan=816,100 ib1=0x612206d1，
+      conntrack [HW_OFFLOAD] mark=16128；offload drops 全 0；测试后 simqinq/路由/邻居/设备/conntrack 全清。
+  [4] PSE / bit22：PSE_FC_CFG=0x00A102EB、PSE_SHARE_BUF_STA=0x00002F20、port6 CDM3 OQ=0x00020000；
+      /tmp/pse-buffer-guard.log 全程仅 1 条：2026-12-21 02:07:32 PSE shared buffer high: used=10208 free=1856
+      total=12064 (84%)（低于 90% 重启阈值，未触发重启，随后回落空闲）；dmesg 0 oops/panic/BUG。
+  [5] 自检 check-20261221-ff201fe8-on-router.sh 复跑 RESULT: PASS=138 FAIL=0；配置 md5 全部与刷前一致
+      （pon 5b347ec4… / network 8af7e00e… / firewall 97d7a37c… / mwan3 f368da76… / oc.conf 5d2de23f…）。
+  [6] 发布：按"先测试再发"——先撤回提前创建的 3 个 Release，补完本轮复测后重新依次发布 v18/v19/v20，
+      README 更新到 v20；五处（桌面/文稿/下载/WorkBuddy/U盘）两个文件夹已同步（固件/ppe固件/说明书/复测记录）。
+
+七、IPv6 5T 真机补测（02:39–02:40）
+  - Mac en7 获得三线 /64 全局地址（fd00:820c:a958:5ec0 / a93b:6c10 / a939:2330）
+    与默认路由 fe80::fa58:28ff:feb8:3a99%en7；执行 ppe-live-v6.sh（tuna 2402:f000:1:400::2，limit-rate 2m）：
+    try4 = 200，40,930,494 B，2.10 MB/s，19.48 s。
+  - ppe/bind 双向 BND（IPv6 5T，各 1 条）：
+      WAN：orig=fd00:820c:a958:5ec0:78d4:bfd8:bd77:ded2:59714 -> fd00:873d:0a00:0012:0000:0000:0000:0023:443
+           eth=00:00:5e:00:53:10 -> 00:00:5e:00:53:07  smac=7  etype=0000  data=007f0000  vlan=816,0
+           ib1=0x2b510881  ib2=0003e240  pppoe_sid=4b21
+      LAN：orig=fd00:873d:0a00:0012:0000:0000:0000:0023:443 -> fd00:820c:a958:5ec0:78d4:bfd8:bd77:ded2:59714
+           eth=00:00:5e:00:53:09 -> 00:00:5e:00:53:01  smac=8  etype=86dd  data=007f1800  vlan=0,0
+           ib1=0x2b000881  ib2=0003e665
+  - conntrack：[HW_OFFLOAD] src=fd00:820c:a958:5ec0:78d4:bfd8:bd77:ded2:59714 dst=fd00:873d:a00:12::23:443 mark=1280；
+    ppe summary：IPv6 5T total=8 bound=2；offload drops 全 0；IPv6 3T total=2。
+  - 结论：IPv6 5T 双向硬件卸载在 v20 上实测通过；9999-41 动态 SMAC 槽（WAN smac=7 / LAN smac=8）正常分配，
+    980 的 PPPOE_ID 保留与 9999-23 裁剪版未引入回退。

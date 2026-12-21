@@ -1,0 +1,33 @@
+--- a/www/luci-static/design/js/style.js
++++ b/www/luci-static/design/js/style.js
+@@ -27,7 +27,7 @@
+         });
+ })(jQuery);
+ (function () {
+-  var GROUPS = { Dashboard: '常用', System: '管理' };
++  var GROUPS = {};
+ 
+   function addGroups(nav) {
+     Array.prototype.forEach.call(nav.children, function (li) {
+@@ -100,10 +100,20 @@
+     });
+   }
+ 
++  function removeMenuItems(nav) {
++    Array.prototype.forEach.call(nav.querySelectorAll('a[data-title="Dashboard"]'), function (a) {
++      var li = a.closest('li');
++      if (li && li.parentNode === nav && li.parentNode)
++        li.parentNode.removeChild(li);
++    });
++  }
++
+   function refresh() {
+     var nav = document.querySelector('#mainmenu .nav');
+-    if (nav)
++    if (nav) {
++      removeMenuItems(nav);
+       addGroups(nav);
++    }
+     renderCrumbs();
+   }
+ 

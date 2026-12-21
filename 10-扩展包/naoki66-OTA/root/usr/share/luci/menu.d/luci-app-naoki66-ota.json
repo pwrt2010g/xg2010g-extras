@@ -1,0 +1,19 @@
+{
+	"admin/system/ota": {
+		"title": "在线升级",
+		"order": 55,
+		"action": { "type": "alias", "path": "admin/system/ota/upgrade" },
+		"depends": { "acl": [ "luci-app-naoki66-ota" ] }
+	},
+	"admin/system/ota/upgrade": {
+		"title": "固件升级",
+		"order": 10,
+		"action": { "type": "view", "path": "naoki66_ota/overview" }
+	},
+	"admin/system/ota/preserve": {
+		"title": "升级保留",
+		"order": 20,
+		"action": { "type": "view", "path": "naoki66_ota/preserve" },
+		"depends": { "fs": { "/usr/libexec/naoki66-proxy-preserve": "executable" } }
+	}
+}

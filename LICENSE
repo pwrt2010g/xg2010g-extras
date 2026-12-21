@@ -1,0 +1,24 @@
+SPDX-License-Identifier: GPL-2.0-or-later AND CC-BY-SA-4.0
+
+Copyright (c) 2026 pwrt2010g
+
+This repository is dual-licensed by content type:
+
+* Code, scripts, build glue and locally written patches (shell, JavaScript,
+  ucode, Lua, C, CSS, build files): GPL-2.0-or-later
+  https://spdx.org/licenses/GPL-2.0-or-later.html
+* Documentation, release notes, test records and other prose (Markdown, plain
+  text, tables): CC-BY-SA-4.0
+  https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+Third-party material keeps its original licence and is NOT relicensed here:
+  - 01-补丁/01-官方1203全量218/, 2026-12-15 上游更新 etc.: upstream patches
+  - 03-主题/pwrt2010g (naoki66 / Carbon theme), 03-主题/maofan: third-party themes
+  - 10-扩展包/ (iStore, maofan, IPTV server, naoki66-OTA upstream parts): third-party packages
+  - 02-自建页面/root/ and 03-主题/qwrt/root/: byte-exact runtime mirrors of the
+    deployed overlay (kept unmodified so md5 matches the router); covered by the
+    repository licence as stated in SPDX-COVERAGE.md.
+See THIRD-PARTY.md for details.
+
+Individual files carry an SPDX-License-Identifier header. Patch files (*.patch,
+*.diff) are exempt from headers and carry their upstream licence/provenance.

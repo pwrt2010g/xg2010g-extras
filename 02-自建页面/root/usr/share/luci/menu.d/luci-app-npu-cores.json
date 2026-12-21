@@ -1,0 +1,15 @@
+{
+	"admin/status/npu-cores": {
+		"title": "NPU 八核心",
+		"order": 16,
+		"action": {
+			"type": "view",
+			"path": "airoha_npu/cores"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-airoha-npu"
+			]
+		}
+	}
+}

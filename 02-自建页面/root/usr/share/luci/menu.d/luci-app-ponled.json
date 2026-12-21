@@ -1,0 +1,13 @@
+{
+	"admin/status/ponled": {
+		"title": "PON 口灯模式",
+		"order": 18,
+		"action": {
+			"type": "view",
+			"path": "ponled/mode"
+		},
+		"depends": {
+			"acl": [ "luci-app-ponled" ]
+		}
+	}
+}

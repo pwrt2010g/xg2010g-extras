@@ -1,0 +1,11 @@
+--- a/net/bridge/br_device.c
++++ b/net/bridge/br_device.c
+@@ -397,7 +397,7 @@
+ 	br_vlan_fill_forward_path_pvid(br, ctx, path);
+ 
+ 	f = br_fdb_find_rcu(br, ctx->daddr, path->bridge.vlan_id);
+-	if (!f)
++	if (!f || test_bit(BR_FDB_LOCAL, &f->flags))
+ 		return -1;
+ 
+ 	dst = READ_ONCE(f->dst);

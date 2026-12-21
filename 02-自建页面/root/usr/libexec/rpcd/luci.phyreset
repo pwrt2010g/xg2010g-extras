@@ -1,0 +1,208 @@
+#!/bin/sh
+# LuCI 后端：LAN 口 PHY 复位（仅 lan1-lan4）
+# 动作：先返回结果，3 秒后后台执行 ip link set <port> down -> sleep 2 -> up，
+# 让 airoha_eth 重新挂 PHY/PCS 并重新协商。
+# 只做物理层复位，不碰网络配置、PPPoE、桥接；接口白名单硬编码，其他名字一律拒绝。
+# 另提供载波变化次数清零：内核 carrier_changes 只读、无清零接口，
+# 这里在 /tmp 记一份每口的清零基线，页面显示 当前值 - 基线；
+# /tmp 是 tmpfs，重启后内核计数与基线同时归零，语义一致。
+
+. /usr/share/libubox/jshn.sh
+
+CCBASE=/tmp/phyreset.ccbase
+
+# 只保留 JSON 安全字符（sysfs 里的驱动名可能带空格）
+jstr() {
+	printf '%s' "$1" | tr -d '"\\' | tr '\r\n\t' '   '
+}
+
+rd() {
+	cat "$1" 2>/dev/null
+}
+
+# ---------- 载波变化次数：基线偏移 ----------
+# 读取某口的清零基线；没有记录或格式不对按 0 处理
+cc_base() {
+	local p="$1" v
+	v=$(awk -F= -v p="$p" '$1==p{print $2; exit}' "$CCBASE" 2>/dev/null)
+	case "$v" in
+		''|*[!0-9]*) v=0 ;;
+	esac
+	printf '%s' "$v"
+}
+
+# 显示值 = 原始计数 - 清零基线；若原始计数反而小于基线（异常）则按未清零处理
+cc_disp() {
+	local raw="$1" base="$2"
+	case "$raw" in ''|*[!0-9]*) raw=0 ;; esac
+	case "$base" in ''|*[!0-9]*) base=0 ;; esac
+	if [ "$raw" -ge "$base" ]; then
+		echo $((raw - base))
+	else
+		echo "$raw"
+	fi
+}
+
+# 解析端口对应的 PHY 地址与驱动名；lan4 是交换机内置 PHY，没有 net/phydev 软链，走 mdio 设备节点
+phy_name() {
+	local p="$1" l
+	l=$(readlink "/sys/class/net/$p/phydev" 2>/dev/null)
+	if [ -n "$l" ]; then
+		echo "${l##*/}"
+		return
+	fi
+	if [ "$p" = "lan4" ] && [ -d /sys/bus/mdio_bus/devices/mt7530-0:0c ]; then
+		echo "mt7530-0:0c"
+	fi
+}
+
+phy_driver() {
+	local p="$1" l
+	l=$(readlink "/sys/class/net/$p/phydev/driver" 2>/dev/null)
+	if [ -n "$l" ]; then
+		echo "${l##*/}"
+		return
+	fi
+	if [ "$p" = "lan4" ]; then
+		l=$(readlink /sys/bus/mdio_bus/devices/mt7530-0:0c/driver 2>/dev/null)
+		[ -n "$l" ] && echo "${l##*/}"
+	fi
+}
+
+# ---------- 查询四个口当前状态 ----------
+json_ports() {
+	local p first=1 exists oper carrier speed duplex ccraw ccb cc phy drv
+	printf '{"ports":['
+	for p in lan1 lan2 lan3 lan4; do
+		if [ -d "/sys/class/net/$p" ]; then exists=1; else exists=0; fi
+		oper=$(rd "/sys/class/net/$p/operstate");   [ -n "$oper" ] || oper=unknown
+		carrier=$(rd "/sys/class/net/$p/carrier");  [ -n "$carrier" ] || carrier=0
+		speed=$(rd "/sys/class/net/$p/speed");      [ -n "$speed" ] || speed=-1
+		duplex=$(rd "/sys/class/net/$p/duplex");    [ -n "$duplex" ] || duplex=unknown
+		ccraw=$(rd "/sys/class/net/$p/carrier_changes"); [ -n "$ccraw" ] || ccraw=0
+		ccb=$(cc_base "$p")
+		cc=$(cc_disp "$ccraw" "$ccb")
+		phy=$(phy_name "$p")
+		drv=$(phy_driver "$p")
+		[ "$first" = 1 ] || printf ','
+		first=0
+		printf '{"name":"%s","exists":%s,"phy":"%s","driver":"%s","oper":"%s","carrier":%s,"speed":%s,"duplex":"%s","cc":%s,"cc_raw":%s,"cc_base":%s}' \
+			"$p" "$exists" "$(jstr "$phy")" "$(jstr "$drv")" "$(jstr "$oper")" \
+			"$carrier" "$speed" "$(jstr "$duplex")" "$cc" "$ccraw" "$ccb"
+	done
+	printf ']}\n'
+}
+
+# ---------- 复位单个口 ----------
+# rpcd 调用不等链路协商：先返回 ok，3 秒后由后台任务执行 down -> 2 秒 -> up。
+# 这样即使本机正通过被复位口访问 LuCI，请求也能先收到结果，不会看起来像卡死。
+# 用 flock 保证同一时间只有一个复位任务（锁 fd 由后台子进程继承，子进程退出才释放）。
+do_reload_port() {
+	local input="$1" port
+	json_load "$input" 2>/dev/null
+	json_get_var port port
+
+	case "$port" in
+		lan1|lan2|lan3|lan4) ;;
+		*) printf '{"result":"error","reason":"只允许操作 lan1、lan2、lan3、lan4"}\n'; return ;;
+	esac
+
+	if [ ! -d "/sys/class/net/$port" ]; then
+		printf '{"result":"error","reason":"接口 %s 不存在"}\n' "$port"
+		return
+	fi
+
+	local ob obc os oc ocraw ocb
+	ob=$(rd "/sys/class/net/$port/operstate");        [ -n "$ob" ] || ob=unknown
+	obc=$(rd "/sys/class/net/$port/carrier");         [ -n "$obc" ] || obc=0
+	os=$(rd "/sys/class/net/$port/speed");            [ -n "$os" ] || os=-1
+	ocraw=$(rd "/sys/class/net/$port/carrier_changes"); [ -n "$ocraw" ] || ocraw=0
+	ocb=$(cc_base "$port")
+	oc=$(cc_disp "$ocraw" "$ocb")
+
+	exec 9>/tmp/phyreset.lock
+	if ! /usr/bin/flock -n 9; then
+		printf '{"result":"error","reason":"已有端口正在复位，请等链路恢复后再操作"}\n'
+		return
+	fi
+
+	# 后台任务继承锁 fd 9；stdout/stderr/stdin 全部断开，避免 rpcd 等子进程
+	( sleep 3
+	  ip link set dev "$port" down
+	  sleep 2
+	  ip link set dev "$port" up
+	) >/dev/null 2>&1 </dev/null 9>&9 &
+
+	printf '{"result":"ok","port":"%s","scheduled":1,"delay":3,"was_carrier":%s,"was_speed":%s,"was_oper":"%s","cc_before":%s,"cc_raw_before":%s,"cc_base":%s}\n' \
+		"$port" "$obc" "$os" "$(jstr "$ob")" "$oc" "$ocraw" "$ocb"
+}
+
+# ---------- 载波变化次数清零 ----------
+# port 可为 lan1-lan4 或 all。做法：把当前内核 carrier_changes 记为基线写入 /tmp/phyreset.ccbase，
+# 页面 getPorts 返回的 cc = 原始值 - 基线，于是显示从 0 重新计数；内核原始值不变。
+# 与复位共用同一把 flock，避免复位 down/up 期间把中间状态记进基线。
+do_clear_counters() {
+	local input="$1" port p ports raw tmp body sep first=1
+	json_load "$input" 2>/dev/null
+	json_get_var port port
+
+	case "$port" in
+		all) ports="lan1 lan2 lan3 lan4" ;;
+		lan1|lan2|lan3|lan4) ports="$port" ;;
+		*) printf '{"result":"error","reason":"只允许操作 lan1、lan2、lan3、lan4 或 all"}\n'; return ;;
+	esac
+
+	for p in $ports; do
+		if [ ! -d "/sys/class/net/$p" ]; then
+			printf '{"result":"error","reason":"接口 %s 不存在"}\n' "$p"
+			return
+		fi
+	done
+
+	exec 9>/tmp/phyreset.lock
+	if ! /usr/bin/flock -n 9; then
+		exec 9>&-
+		printf '{"result":"error","reason":"端口正在复位，请等链路恢复后再清零"}\n'
+		return
+	fi
+
+	tmp="$CCBASE.new.$$"
+	: > "$tmp" || { exec 9>&-; printf '{"result":"error","reason":"无法写入基线文件"}\n'; return; }
+	# 保留本次未清零端口的原有基线
+	if [ -f "$CCBASE" ]; then
+		awk -v plist=" $ports " -F= 'index(plist, " " $1 " ")==0' "$CCBASE" > "$tmp" 2>/dev/null
+	fi
+
+	body=""
+	for p in $ports; do
+		raw=$(rd "/sys/class/net/$p/carrier_changes"); [ -n "$raw" ] || raw=0
+		case "$raw" in *[!0-9]*) raw=0 ;; esac
+		printf '%s=%s\n' "$p" "$raw" >> "$tmp"
+		sep=""
+		[ "$first" = 1 ] || sep=","
+		first=0
+		body="$body${sep}{\"name\":\"$p\",\"cc_raw\":$raw}"
+	done
+	mv -f "$tmp" "$CCBASE"
+	exec 9>&-
+
+	if [ "$port" = "all" ]; then
+		printf '{"result":"ok","scope":"all","ports":[%s]}\n' "$body"
+	else
+		printf '{"result":"ok","scope":"%s","cc_raw":%s,"cc":0}\n' "$port" "$raw"
+	fi
+}
+
+case "$1" in
+	list)
+		echo '{"getPorts":{},"reloadPort":{"port":"str"},"clearCounters":{"port":"str"}}'
+		;;
+	call)
+		case "$2" in
+			getPorts)      json_ports ;;
+			reloadPort)    read -r INPUT; do_reload_port "$INPUT" ;;
+			clearCounters) read -r INPUT; do_clear_counters "$INPUT" ;;
+			*) echo '{"result":"error","reason":"unknown method"}' ;;
+		esac
+		;;
+esac

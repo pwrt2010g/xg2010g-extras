@@ -1,0 +1,63 @@
+#!/bin/sh /etc/rc.common
+# PON 口指示灯控制器
+#   灯语由 /etc/config/ponled 的 mode 决定，详见 /usr/bin/ponledd.lua 头部注释：
+#     mode=signal  （出厂默认）孔A 看光信号，孔B 看 PON 注册状态
+#     mode=traffic           孔A 不变，孔B 跟随流量（单个接口 或 合计所有拨号口）
+# START=99 排在 led 服务(96) 之后，避免被它覆盖。
+
+START=99
+STOP=09
+USE_PROCD=1
+
+DAEMON=/usr/bin/ponledd.lua
+
+extra_command "restore" "停止守护并恢复出厂灯态（交回 pon0-* 内核触发器）"
+
+restore() {
+	stop
+	# 内核的 pon0-* 触发器只在状态翻转的那一刻写 brightness，重新挂载触发器
+	# 不会补当前状态 —— 所以挂回去之后必须手动补一次 brightness，否则留黑灯。
+	echo pon0-los          > /sys/class/leds/red:wan/trigger
+	echo pon0-registration > /sys/class/leds/green:wan/trigger
+	echo pon0-online       > /sys/class/leds/green:wan-online/trigger
+	echo 0 > /sys/class/leds/red:wan/brightness
+	echo 1 > /sys/class/leds/green:wan/brightness
+	echo 1 > /sys/class/leds/green:wan-online/brightness
+}
+
+start_service() {
+	local enabled
+	config_load ponled
+	config_get_bool enabled main enabled 1
+
+	[ "$enabled" = "1" ] || {
+		logger -t ponled "disabled by /etc/config/ponled"
+		return 0
+	}
+
+	# 参数全部由守护进程自己从 uci 读取，改配置只需 restart，
+	# 不必在这里维护一份参数传递，避免两边不一致。
+	procd_open_instance
+	procd_set_param command /usr/bin/lua "$DAEMON"
+	procd_set_param respawn 3600 5 0
+	procd_close_instance
+}
+
+# 刻意不在 stop 时改灯：procd 杀掉进程后灯会停在最后一帧，
+# 但立刻由 restart 的新进程接管，避免中间闪一下。要恢复出厂用 restore。
+stop_service() {
+	:
+}
+
+service_triggers() {
+	procd_add_reload_trigger ponled
+}
+
+reload_service() {
+	stop
+	start
+}
+
+boot() {
+	start "$@"
+}

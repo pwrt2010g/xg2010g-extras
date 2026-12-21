@@ -1,0 +1,49 @@
+#!/bin/sh
+#
+# Background download helper for luci-app-naoki66-ota.
+#
+# Usage: naoki66-ota-fetch <url> <output> <result> [insecure] [family]
+#
+# A 4th argument of "1" disables certificate verification, mirroring the
+# no_check_certificate option of /etc/config/naoki66-ota. The 5th argument
+# pins the address family: "4" -> IPv4, "6" -> IPv6, "1" is the older
+# IPv4-only spelling, anything else lets uclient-fetch decide. A broken IPv6
+# route to the CDN would otherwise stall the download until the timeout.
+#
+# Writes "<state>\n<sha256>" to <result> when finished:
+#   ok\n<sha256>   download completed, checksum of the file
+#   failed         uclient-fetch returned an error
+#
+# The rpcd backend only decides whether the checksum matches the value
+# published by the release API; this helper never trusts its arguments as
+# anything but a file name and a URL chosen by the backend.
+
+url="$1"
+out="$2"
+res="$3"
+ins="$4"
+
+[ -n "$url" ] && [ -n "$out" ] && [ -n "$res" ] || exit 1
+
+tls=""
+[ "$ins" = "1" ] && tls="--no-check-certificate"
+
+case "$5" in
+4|1) fam="-4";;
+6) fam="-6";;
+*) fam="";;
+esac
+
+rm -f "$out" "$res"
+
+if /bin/uclient-fetch -q $fam $tls --timeout=120 -O "$out" "$url" >/tmp/naoki66-ota-fetch.log 2>&1; then
+	sha=$(sha256sum "$out" 2>/dev/null | cut -d' ' -f1)
+
+	if [ -n "$sha" ]; then
+		printf 'ok\n%s\n' "$sha" > "$res"
+	else
+		printf 'failed\n' > "$res"
+	fi
+else
+	printf 'failed\n' > "$res"
+fi

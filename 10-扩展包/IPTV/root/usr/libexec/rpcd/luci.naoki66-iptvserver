@@ -1,0 +1,130 @@
+#!/bin/sh
+
+. /usr/share/libubox/jshn.sh
+
+SERVICE=/usr/libexec/naoki66-iptvserver
+INSTANCE=rtp2httpd
+set -f
+
+read_player_options() {
+	local item keys arg option=''
+	json_select command || return 0
+	json_get_keys keys
+	for item in $keys; do
+		json_get_var arg "$item"
+		if [ -n "$option" ]; then
+			case "$option" in
+				--listen) listeners="$listeners $arg" ;;
+				--hostname) player_host="$arg" ;;
+				--app-path-prefix) player_prefix="$arg" ;;
+				--player-page-path) player_path="$arg" ;;
+				--status-page-path) status_path="$arg" ;;
+				--r2h-token) [ -z "$arg" ] || protected=1 ;;
+			esac
+			option=''
+			continue
+		fi
+		case "$arg" in
+			--noudpxy|--xff|--zerocopy-on-send|--use-relative-path-in-m3u|--video-snapshot) ;;
+			--*) option="$arg" ;;
+		esac
+	done
+	json_select ..
+}
+
+add_instances() {
+	local state sections section running addr
+	local listeners player_host player_prefix player_path status_path protected
+	state=$(ubus call service list "{\"name\":\"$INSTANCE\"}" 2>/dev/null) || return 0
+	json_add_array "$INSTANCE"
+	json_set_namespace iptv_procd
+	if json_load "$state" && json_select "$INSTANCE" 2>/dev/null && json_select instances 2>/dev/null; then
+		json_get_keys sections
+		for section in $sections; do
+			json_select "$section" || continue
+			json_get_var running running 0
+			listeners='' player_host='' player_prefix='' player_path='' status_path='' protected=0
+			if [ "$running" = 1 ]; then
+				read_player_options
+			fi
+			json_set_namespace ''
+			json_add_object ''
+			json_add_string name "$section"
+			json_add_boolean running "$running"
+			if [ "$running" = 1 ]; then
+				json_add_array listen
+				for addr in ${listeners:-5140}; do json_add_string '' "$addr"; done
+				json_close_array
+				json_add_string hostname "$player_host"
+				json_add_string prefix "$player_prefix"
+				json_add_string player "$player_path"
+				json_add_string status "$status_path"
+				json_add_boolean protected "$protected"
+			fi
+			json_close_object
+			json_set_namespace iptv_procd
+			json_select ..
+		done
+	fi
+	json_cleanup
+	json_set_namespace ''
+	json_close_array
+}
+
+status() {
+	local summary
+	summary=$("$SERVICE" status) || return 1
+	json_load "$summary" || return 1
+	json_add_object instances
+	add_instances
+	json_close_object
+	json_dump
+}
+
+action_result() {
+	local result
+	result=$("$SERVICE" "$1")
+	case "$result" in
+		ok|busy|start_failed|stop_failed|epg_sync_failed) ;;
+		*) result=request_failed ;;
+	esac
+	printf '{"result":"%s"}\n' "$result"
+}
+
+playlist_action() {
+	local result
+	result=$("$SERVICE" "$@")
+	case "$result" in
+		ok|busy|playlist_io_error|playlist_retry|playlist_too_large|playlist_invalid|playlist_refresh_failed) ;;
+		*) result=playlist_io_error ;;
+	esac
+	printf '{"result":"%s"}\n' "$result"
+}
+
+case "$1:$2" in
+	list:)
+		printf '%s\n' '{"status":{},"apply":{},"restart":{},"playlist_prepare":{},"playlist_install":{"sha256":"string"},"playlist_delete":{}}'
+		;;
+	call:status)
+		status
+		;;
+	call:apply)
+		action_result apply
+		;;
+	call:restart)
+		action_result restart
+		;;
+	call:playlist_prepare)
+		playlist_action playlist-prepare
+		;;
+	call:playlist_install)
+		read -r request
+		json_load "$request" || exit 1
+		json_get_var sha256 sha256
+		playlist_action playlist-install "$sha256"
+		;;
+	call:playlist_delete)
+		playlist_action playlist-delete
+		;;
+	*) exit 1 ;;
+esac

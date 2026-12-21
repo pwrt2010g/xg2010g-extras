@@ -1,0 +1,3 @@
+'use strict';'require baseclass';const DURATION=180000;return baseclass.extend({start(node,render,onExpire){const end=performance.now()+DURATION;let last;const stop=()=>clearInterval(timer);function tick(){const seconds=Math.max(0,Math.ceil((end-performance.now())/1000));if(seconds!==last){last=seconds;node.textContent=render(seconds);}
+if(seconds===0){stop();onExpire?.();}}
+const timer=setInterval(tick,1000);tick();return stop;}});

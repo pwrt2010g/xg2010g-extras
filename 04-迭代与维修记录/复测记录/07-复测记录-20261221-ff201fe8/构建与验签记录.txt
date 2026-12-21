@@ -1,0 +1,134 @@
+SPDX-License-Identifier: CC-BY-SA-4.0
+QWRT XG2010G 20261221-ff201fe8（v20）变更说明与实测记录
+============================================================
+构建时间：2026-12-21 01:36–01:55（GMT+8）
+基线：v19 20261220-ff201fe7（内核 #8 / rootfs fe7），纯内核增量 + 2 个模块重编
+产物目录：桌面「临时固件」（v18 fe6、v19 fe7 文件原样保留，未动新版QWRT/PPE全套/文稿/下载/U盘）
+
+一、对比 v19：多了什么（全部一次合入，无后续增量）
+  内核新补丁（7 组，均在 v19 的 linux-6.18.60-v20 构建树上）：
+  1) 997  netfilter: flowtable bridge 不再减 TTL/hop_limit（实测更正：现固件不生效）
+     - nf_flow_table_ip.c：仅当 flow_table->type->family != NFPROTO_BRIDGE 才调用
+       ip_decrease_ttl() / ip6 hop_limit--；原意是经 bridge flowtable 的二层转发保持 TTL 不变
+     - 更正（2026-12-21 02:52–03:03 真机实测）：现固件 fw4 只有 inet flowtable「ft」，
+       内核/用户态建不了 bridge-family flowtable（nft -c add flowtable bridge → ENOENT），
+       该判断恒为真、补丁不生效；桥接流经 675-02 桥接支持进入 inet「ft」卸载后
+       TTL/hop_limit 仍被减 1（软件快路径与 PPE 5T 硬件均减，实测 64→63），
+       详见「v20-997桥接TTL实测报告.txt」；修复留待 v21（改用 tuple.bridge_path 判桥接 +
+       PPE 桥接流不置 BIND_TTL）
+     - 落在 nf_flow_table.ko（重编）；与 v19 行为等价（非回归），但未达成修复目标
+  2) 9999-33 netfilter: flowtable 修正 NAT 流的 route iif
+     - nf_flow_table_path.c：flowi4_iif / flowi6_iif 由 this_dst->dev->ifindex 改为
+       LOOPBACK_IFINDEX；修 NAT 流查路由用错入接口
+     - 落在 nf_flow_table.ko（重编）
+  3) 984  net: airoha 散列 RX 多 frag 复用首 frag 的 skb->dev
+     - airoha_eth.c rx_process：IS_ERR(dev) 且已有 q->skb 时沿用 q->skb->dev，不再走 free_frag
+     - 落在 Image（内建）
+  4) 920-hwrng  airoha TRNG 初始化序列修正（默认 DRBG、SCU 时钟、支持 airoha,raw-mode DT）
+     - airoha-trng.c；落在 Image
+     - 现机验证：/sys/class/misc/hw_random/rng_available = "1faa1000.rng none"，
+       rng_current = "1faa1000.rng"（TRNG 已注册并被选为当前 hwrng），entropy_avail=256；
+       v18/v19 启动日志里偶发的 airoha-trng "AP test fail / failed to register rng: -19" 本轮未再出现
+  5) 985（仅 MTU 部分）net: airoha PPE 出口 MTU 同步全部 PPE
+     - airoha_ppe.c set_xmit_frame_size：对所有 eth->soc->num_ppe 写 REG_PPE_MTU(i, index)，
+       不再只写 ppe_id 那一个；落在 Image
+  6) 980（合并版）net: airoha WAN IPv6 PPPoE flow offload 修复
+     - airoha_eth.c：set_xmit_frame_size 同时写 WAN_MTU0 与 WAN_MTU1
+     - airoha_ppe.c：IPv6 subflow 的 src_mac_hi 保留 PPPOE_ID；insert_entry 非 BRIDGE 类型不建 L2 流；
+       entry_get_stats 对 IPv6 route >= 3T（与 BRIDGE 一样）直接 return 不读统计
+     - 落在 Image（v19 的 flow_stats 整段禁改道逻辑保持，不涉及）
+  7) 9999-23（裁剪版）拒绝本地 FDB 与同口回流误建桥接子流
+     - net/bridge/br_device.c：br_dev_fill_forward_path 中 br_fdb_find_rcu 结果加
+       test_bit(BR_FDB_LOCAL, &f->flags) 拒绝
+     - airoha_ppe.c prepare_bridge_subflow：egress == skb->dev 时返回 false（同口回流/hairpin 不算桥转发）
+     - 不取原补丁的 VLAN early-return（v19 已支持 802.1Q/802.1AD 双层 VLAN + macvlan + PON 的
+       桥接 subflow，原 early-return 会把现有 VLAN 加速打死）
+     - 落在 Image
+  模块重编：
+     nf_flow_table.ko        58,888 B  md5 253d11645fb98fc47e0c98638cd7ec53（v19 58,968 B 43a1ec6d…）
+     nf_flow_table_inet.ko    6,744 B  md5 c1ce5ba8419d653889e13f6040c43ab3（v19 f5c24e15…；depends=nf_tables,nf_flow_table）
+     nft_flow_offload.ko      8,728 B  md5 a271ba8f65c4f1ad0508ac20d0f38387（未改，沿用 v18/v19）
+  基础继承（v19 已有，未改）：993、9999-28、982-01/982-02、983、977、992、979补缺、flow_stats 禁改道、
+     9999-49 PSE_FC_CFG bit22 清位、9999-41 动态 SMAC、三拨/mwan3/OpenClash 修复、iStore/绿主题/maofan 主题与菜单。
+
+二、对比 v19：少了什么
+  - 用户态零删减：v20-tree 由 v19-tree 原样复制，清单 4046 条，逐条比对权限/软链/文件集合零差异；
+    仅 6 个文件变化：nf_flow_table.ko、nf_flow_table_inet.ko、etc/openwrt_version、etc/openwrt_release、
+    usr/lib/os-release、etc/banner（另 /dev/console 时间戳随打包变化）。97 个升级包、maofan 主题 v1.3.1、
+    iStore 0.2.1-r1、默认绿主题 design（mediaurlbase=/luci-static/design）全部原样。
+  - 内核补丁零回退：v19 的 982-01/982-02/983/977/992/993/9999-28/979 全部保留，无回退。
+  - 唯一"少"：nf_flow_table.ko 体积 -80 B（58,968→58,888，来自 997/9999-33 改动后的自然尺寸）；
+    以及 v19 启动时偶发的 airoha-trng 健康检查失败日志（920-hwrng 后不再出现）。
+  - 9999-23 未带入的部分：原补丁对 vlan 输入直接 early-return 的逻辑（见一-7，避免破坏现有 VLAN subflow）。
+
+三、内核 / 模块 / rootfs / FIT 产物与哈希
+  内核（Linux 6.18.60 #9 SMP Sun Dec 20 17:53:00 UTC 2026）：
+    Image-v20.bin          14,088,200 B  md5 71bb26b8ab3d5e39dbf4289af890f65a
+                                         sha256 7d5457d5422e17dcec98f7f6aba982bea154f018e76835aaec7995ce09dbfbc1
+    kernel-v20.gz（zopfli --i15） 5,675,806 B
+                                         md5 b6a438a605e62ac5b56b9e20cd2a3852
+                                         sha256 495aa03d0802b4fcb417cb68508b15757b118234297441cb2a0e40043ed180d7
+                                         FIT crc32 4f0347aa / sha1 bd85d25930bb313cd9067731140a84b6b6270b7c
+  模块（strip --strip-debug，vermagic 6.18.60 SMP mod_unload aarch64）：
+    nf_flow_table.ko        58,888 B  md5 253d11645fb98fc47e0c98638cd7ec53
+    nf_flow_table_inet.ko    6,744 B  md5 c1ce5ba8419d653889e13f6040c43ab3  depends=nf_tables,nf_flow_table
+  其余模块未动（nft_flow_offload.ko a271ba8f…、macvlan.ko 164fa58e…、air_en8811h.ko 3f8f47de…）。
+  版本标识 4 文件 → 20261221-ff201fe8：
+    etc/openwrt_version   md5 d80f0718d5e5097f898c5b16d2e2651b（18 B）
+    etc/openwrt_release   md5 03b31c189973cbb4015382ccbec2af1d（241 B）
+    usr/lib/os-release    md5 d7261032162dd833f8b6c4611b0890bf（766 B）
+    etc/banner            md5 4c71073614472cb74e35eedf2bf8e894（447 B）
+  rootfs-20261221-ff201fe8.bin  43,823,104 B
+    md5 1fd6ea56ca891c6baab77b9b1d2146d0
+    sha256 ad1d957502fe46548c3b6f6844d9ac7ea7818994e98abbb3514b79aa603c9dc9
+    FIT crc32 855da7f2 / sha1 06540767b301de422d9cfb04680d63f6f91dc338
+  最终 ITB（pwrt2010g-XG2010G-20261221-ff201fe8-airoha-an7581-gemtek_xg2010g-ubi-squashfs-sysupgrade.itb）
+    大小 49,538,316 B（755）
+    md5    2cb72a6570bc67e0eb4602317ebc52fc
+    sha256 4d5e02e3ef9ba84ba06b2c8ee2e7e01ea19e47529c3b737aff958a9f48061c83
+    FIT 内嵌：kernel/data 5,675,806 B + dtb 32,482 B（f8a5a3cd…，crc32 5aa7b94a 不变）+ rootfs 43,823,104 B，
+      dumpimage -l 哈希与源文件逐一相符；fwtool -I 写入 curmeta（version/revision 20261221-ff201fe8）
+      回读逐字节一致；sysupgrade -T → Signature check OK。
+  自检脚本：check-20261221-ff201fe8-on-router.sh（21,173 B md5 f9c4ab6b231c85228b620d8a6fc76fed）
+    沿用 v19 全部 138 项，更新：内核 #9/时间戳、fe8 版本串、nf_flow_table.ko 253d1164 / inet c1ce5ba8 哈希；
+    新增 INFO 行输出 dmesg TRNG/hw_random 末行（不计 PASS/FAIL）。
+
+四、刷机与现机验证（192.168.0.1）
+  - 01:56 上传 /tmp/fw-fe8.itb（路由器端 md5 2cb72a65… 与本地一致），sysupgrade -T = Signature check OK；
+    01:56:5x `sysupgrade -v`（保留设置，slow preserve 约 2 分钟后写入），01:58:4x 上线 fe8 / 内核 #9；
+    刷后 /etc/airoha-oc.conf 被重置为 1200，已按刷前快照写回 1400/performance/1200000
+    （md5 5d2de23fcdf3b1b4396a8e443a8b86b0，600）；02:03 `sync; reboot` 二次重启，02:04 上线。
+  - 保留配置 md5 与刷前一致：pon 5b347ec4… / network 8af7e00e… / firewall 97d7a37c… / mwan3 f368da76… / dhcp 0de3a35f…。
+  - 自检 check-20261221-ff201fe8-on-router.sh → RESULT: PASS=138 FAIL=0（原始输出 check-fe8-result-live.txt）。
+    其中：PSE_FC_CFG=0x00A102EB（bit22=0）、PSE_SHARE_BUF_STA=0x00002F20、port6 OQ=0x00020000、
+    flow_stats: hardware、ppe bind_rate=00020002（ppe0/1 l2b=2 l3=2）、12 个 QDMA 阈值寄存器全对、
+    nf_flow_table.ko=253d1164 / inet=c1ce5ba8 / nft_flow_offload=a271ba8f、fe8 版本 4 项、绿主题/maofan 菜单/自建页全 PASS。
+  - 三拨：wan 198.51.100.16 / wan1 198.51.100.15 / wan2 198.51.100.17，均 up，mwan3 6 online；
+    wan/wan1/wan2_6 IPv6 均 up（fd00:820c:a930:798f… / …7a6c… / …7a02…）。
+  - 内核状态：dmesg 无 oops/panic/BUG；governor=performance max_freq=1200000（OC 1400 守护运行）；
+    /sys/class/misc/hw_random/rng_current=1faa1000.rng、entropy_avail=256。
+  - 卸载实测（详见 v20-PPE天花板实测.txt）：
+      三拨 IPv4 5T BND 三线覆盖（sid c667=16 条 / 7037=2 条 / 2d94=4 条），drops 12 分类全 0；
+      2 层 VLAN route 模拟 BND ib1=0x612200fe（vlan=816,100）[HW_OFFLOAD]；
+      2 层 VLAN+macvlan route 模拟 BND ib1=0x61220105（eth …22:85→…:00:03）[HW_OFFLOAD]；
+      真实 4 流转发 4×200 共约 163.7 MB，CPU 占用约 3%，HW_OFFLOAD 46 条，IPv4 5T bound 70，drops 0。
+  - 静态核对：nf_flow_table.ko 源/模块已含 997（nf_flow_table_ip.c:492/795 NFPROTO_BRIDGE 判断）与 9999-33
+    （nf_flow_table_path.c:412/421 LOOPBACK_IFINDEX）；测试后 nft 表恢复 fw4/mwan3/dnsmasq 三张、10.254 路由/设备/连接全清。
+
+五、注意事项
+  - IPv6 真机 5T 双向 BND 已补测（02:39–02:40）：
+    Mac 从 tuna 下载 ls-lR.gz（40,930,494 B，200，2.10 MB/s，19.48 s）；PPE 双向 BND 各 1 条：
+      WAN：fd00:820c:a958:5ec0:78d4:bfd8:bd77:ded2 -> fd00:873d:0a00:0012::23:443，eth=00:00:5e:00:53:10->00:00:5e:00:53:07，
+           smac=7 etype=0000 vlan=816,0 ib1=0x2b510881 ib2=0003e240 pppoe_sid=4b21
+      LAN：反向，eth=00:00:5e:00:53:09->00:00:5e:00:53:01 smac=8 etype=86dd vlan=0,0 ib1=0x2b000881 ib2=0003e665
+    conntrack [HW_OFFLOAD] mark=1280；ppe summary IPv6 5T total=8 bound=2；drops 全 0。
+    → 980（PPPOE_ID 保留）与 9999-23 裁剪版在 IPv6 5T 真机路径验证通过，与 v18/v19 同级（动态 SMAC 槽 7/8 正常分配）。
+
+六、桌面「临时固件」v20 文件清单
+  pwrt2010g-XG2010G-20261221-ff201fe8-…-sysupgrade.itb（md5 2cb72a65… / sha256 4d5e02e3…）
+  同名 .md5 / .sha256
+  check-20261221-ff201fe8-on-router.sh（f9c4ab6b…）
+  check-fe8-result-live.txt（PASS=138 FAIL=0）
+  v20-变更说明与实测记录.txt（本文件）
+  v20-PPE天花板实测.txt
+  v18 fe6 / v19 fe7 的全部文件原样保留。

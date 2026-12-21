@@ -1,0 +1,13 @@
+#!/bin/sh /etc/rc.common
+# Keeps the PSE shared buffer under watch; auto-reboots if it stays near full.
+
+START=99
+STOP=10
+USE_PROCD=1
+
+start_service() {
+	procd_open_instance
+	procd_set_param command /usr/bin/pse-buffer-guard.sh
+	procd_set_param respawn 3600 5 0
+	procd_close_instance
+}

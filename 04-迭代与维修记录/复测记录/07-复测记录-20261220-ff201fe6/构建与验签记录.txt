@@ -1,0 +1,55 @@
+SPDX-License-Identifier: CC-BY-SA-4.0
+QWRT XG2010G 20261220-ff201fe6（v18）变更说明与实测记录
+============================================================
+构建时间：2026-12-20 21:43–21:51（GMT+8）
+基线：v17 20261220-ff201fe5（内核 #6 / rootfs fe5），纯增量编译
+
+一、内核增量（linux-6.18.60-v6）
+- 新内核：Linux 6.18.60 #7 SMP Sun Dec 20 13:47:28 UTC 2026
+  Image-v18.bin  14,088,200 B  md5 d1818e9e1cad6b136829b579025e59e8
+  kernel-v18.gz   5,674,882 B  md5 fb3fb5b201606859c6ca6eca1728ffb8（zopfli --i15，与 v15 同法）
+- 5 个补丁：
+  1) 971  netfilter: flowtable 只记本方向 DSCP（删 !dir 那次 set_dscp）——直接打
+  2) 9999-27 netfilter: 非 ESTABLISHED 拒绝 offload 改 goto err_flow_alloc ——直接打
+  3) 330  net: airoha: GDM netdev 用 device_set_node 同时填 fwnode ——直接打
+  4) 986-02 net: airoha: 重绑流提交前重置 BIND_STATE=BIND ——按 v17 树移植（原补丁 CONFLICT）
+  5) 9999-31 net: airoha: remove_flow 陈旧 L4 槽 guard（v17 保留 smac_put_locked）——按 v17 树移植
+- 保留不变：v15 flow_stats 禁改道（airoha_ppe_foe_flow_stats_update 直接 return）、
+  9999-49 开机清 PSE_FC_CFG bit22（PSE_PORT6_SHARE_DIS）、v14 2 层 VLAN/macvlan/PPPoE 等全部基线。
+- 改动源文件：net/netfilter/nft_flow_offload.c、drivers/net/ethernet/airoha/airoha_eth.c、
+  drivers/net/ethernet/airoha/airoha_ppe.c（其余未动）
+- 模块：nft_flow_offload.ko 重编并 strip --strip-debug 8,728 B md5 a271ba8f65c4f1ad0508ac20d0f38387
+  （v17 旧 8,864 B md5 50d10c9c…）；airoha_eth / airoha_ppe 为内建（=y），在 Image 中。
+
+二、rootfs（v18-tree = v17-tree 副本，仅改 5 个文件）
+- 版本号 → 20261220-ff201fe6：etc/openwrt_version、etc/openwrt_release、usr/lib/os-release、etc/banner
+- 唯一二进制变更：lib/modules/6.18.60/nft_flow_offload.ko
+- 打包：mksquashfs4 v18-tree rootfs-20261220-ff201fe6.bin -noappend -comp xz -b 1048576 -no-xattrs
+        -all-root -processors 10 -p "/dev/console c 600 0 0 5 1"
+  产物 43,208,704 B md5 b65d2cd9901fca28a85129d19dc9350b
+  unsquashfs4 -ll：3993 条（与 fe5 逐行比对，仅上述 4 个版本文件 + 模块 差异，权限/链接/其余内容一致）
+
+三、FIT / ITB
+- qwrt-20261220-ff201fe6.its（kernel-v18.gz + new_at_v7a.dtb f8a5a3cd… + rootfs-20261220-ff201fe6.bin）
+- mkimage -E -B 0x1000 -f … → fwtool -I curmeta-20261220-ff201fe6.json（meta 回读一致）
+- 产物：pwrt2010g-XG2010G-20261220-ff201fe6-airoha-an7581-gemtek_xg2010g-ubi-squashfs-sysupgrade.itb
+  48,923,916 B md5 cd1168d7a3cdd1ef1109b57ed57ae822
+             sha256 f736df5199fabed0811ffc55b9e8be4e67f04d5736dffda0bd02beb93aef6c11
+- 内嵌 kernel / dtb / rootfs 提取后 md5 与源文件一致；sysupgrade -T → Signature check OK
+
+四、现机测试（192.168.0.1，保留设置 sysupgrade -v）
+- 22:03 上线：/etc/openwrt_version = 20261220-ff201fe6，uname #7 SMP Dec 20 13:47:28 UTC 2026
+- 保留配置：pon 5b347ec4… / network 8af7e00e… / firewall 97d7a37c… / shadow 9104d9af… 全部不变
+- /etc/airoha-oc.conf 刷后被重置默认（OC_MHZ=1200），已按刷前快照恢复 1400/performance/1200000
+  （md5 5d2de23f…，PLL=1400MHz temp≈65–66C，guard 守护运行中）
+- 自检 check-20261220-ff201fe6-on-router.sh：RESULT: PASS=94 FAIL=0（1 INFO uptime）
+- mwan3：wan/wan1/wan2 + wan_6/wan1_6/wan2_6 全 online；
+  三拨 IPv4：198.51.100.16 / 198.51.100.15 / 198.51.100.13
+- PPE：flow_stats: hardware；bind_rate=00020002（ppe0/ppe1）；IPv4 5T 231/52 bound →
+  实测下载后 254/80 bound，IPv6 5T 29/7 → 44/29 bound；conntrack HW_OFFLOAD 45 → 78 条
+- 实测经路由器下载 8MB URL 成功（http 200），无 oops/panic
+- 注：本次启动 dmesg 有 airoha-trng "Health Check fail: AP test fail / failed to register rng: -19"；
+  同一现象在 2026-12-18 18:19 的 v15 启动日志里也出现过（rbcap-events-reboot.log），属该 TRNG
+  启动自检偶发/既有现象，不是本次 5 个补丁引入。
+- 未动：桌面/文稿/下载/WorkBuddy/U 盘的「新版QWRT XG2010G 固件」「QWRT20261217ppe全套」
+  （仅新建本「临时固件」目录）；未发布 GitHub，未改 OTA。

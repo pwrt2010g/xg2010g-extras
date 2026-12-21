@@ -1,0 +1,13 @@
+{
+	"admin/status/ocboot": {
+		"title": "CPU 超频自启",
+		"order": 16,
+		"action": {
+			"type": "view",
+			"path": "airoha_npu/ocboot"
+		},
+		"depends": {
+			"acl": [ "luci-app-airoha-npu" ]
+		}
+	}
+}

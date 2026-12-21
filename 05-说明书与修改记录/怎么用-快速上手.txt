@@ -1,0 +1,57 @@
+SPDX-License-Identifier: CC-BY-SA-4.0
+QWRT XG2010G 20261221-ff201ff1 · 怎么用（快速上手）
+固件：01-固件/pwrt2010g-XG2010G-20261221-ff201ff1-airoha-an7581-gemtek_xg2010g-ubi-squashfs-sysupgrade.itb
+MD5：aff635f41cd42dd36beb1d4e35dde37a
+SHA256：4c8f9dbade647632c8840dfe3a9d318b2c9fe54f9d8a0208f17cd6607fd37572
+大小：49,538,316 字节（内嵌 hsqs 偏移 5,713,920）
+（本版 = v22：基于 v21（20261221-ff201fe9），只修 rpcd 两处 ubus 连接泄漏；内核/模块/主题/配置/v21 全部内容保留——
+ ① luci.vantage（naoki66 仪表盘轮询 wireless）每次 connect() 不释放 → 改模块级缓存连接，34345 B 2c2a080d…；
+ ② ucode/luci 的 getBuiltinEthernetPorts 只 connect() 无 disconnect() → 补 ubus.disconnect()，18330 B 8ac8e342…；
+ ③ 默认完全跟随 v21：默认主题 qwrt（/luci-static/design）、超频默认 1200/performance、OTA config-epoch=3 不变；
+ ④ 版本标识 → 20261221-ff201ff1（5 文件 + FIT desc + fwtool meta）；内核 6.18.60 #10 SMP Sun Dec 20 20:12:00 UTC 2026 与全部模块不变；
+ ⑤ 其余 = v21 全部保留：997-A 桥接 TTL、986-03 WRED、三项加速默认全开、bind_rate=2、清 bit22、2 层 VLAN+macvlan+PPPoE、
+    iStore 预装、NPU 八核心页、LED、ponled traffic、完整时区名、所有自建页与主题/配置）
+
+一、三条命令升级（保留配置）
+  1) 备份（可选但建议）：
+     ssh root@192.168.0.1 'tar -C /overlay/upper -czf - .' > overlay-before-20261221-ff201ff1.tar.gz
+  2) 上传并验签：
+     scp "01-固件/pwrt2010g-XG2010G-20261221-ff201ff1-airoha-an7581-gemtek_xg2010g-ubi-squashfs-sysupgrade.itb" root@192.168.0.1:/tmp/fw-ff1.itb
+     ssh root@192.168.0.1 'md5sum /tmp/fw-ff1.itb; sysupgrade -T /tmp/fw-ff1.itb'
+     期望 md5=aff635f41cd42dd36beb1d4e35dde37a 且输出 Signature check OK
+     （若 scp 报 sftp-server not found：cat itb | ssh root@192.168.0.1 'cat > /tmp/fw-ff1.itb'）
+  3) 后台刷入（耗时约 3–4 分钟，中途别断电）：
+     ssh root@192.168.0.1 'nohup sysupgrade -v /tmp/fw-ff1.itb >/tmp/sysupgrade-ff1.log 2>&1 &'
+     空白刷（不保留配置）：把上面 -v 换成 -n；刷完需按老方法导入 /etc/config/pon、/etc/config/network 等。
+
+二、刷后一键验证
+  上传 06-验证脚本/check-20261221-ff201ff1-on-router.sh 到 /tmp/check.sh（ssh cat 管道或 scp）
+  ssh root@192.168.0.1 'sh /tmp/check.sh'
+  期望最后一行：RESULT: PASS=159 FAIL=0（159 个判定点 = v21 原 152 项全部保留 + 新增 7 项 rpcd 热修/泄漏回归检查）
+  实测（2026-12-21 20:22 保留配置刷入后）：PASS=159 FAIL=0；原始输出见 07-复测记录-20261221-ff201ff1/check-v22-result-live.txt。
+  注：保留设置刷入后 /etc/config/luci 若同时出现 qwrt 与 Design 两个主题键，执行
+     ssh root@192.168.0.1 'uci -q delete luci.themes.Design; uci -q commit luci' 即可（rootfs 默认只有 qwrt）。
+
+三、最关键的肉眼确认
+  cat /etc/openwrt_version      → 20261221-ff201ff1
+  uname -a                     → 6.18.60 #10 SMP Sun Dec 20 20:12:00 UTC 2026
+  cat /etc/openwrt_release      → DISTRIB_DESCRIPTION='QWRT XG2010G 20261221-ff201ff1'
+  md5sum /rom/www/luci-static/design/js/style.js                   → 2753590ed518aefc695f13de9705c812（4446 B，含 removeMenuItems）
+  md5sum /rom/lib/modules/6.18.60/nf_flow_table.ko                 → 932256a6ce815d78b14941f461cbd18a
+  grep -c 控制面板 /www/luci-static/naoki66/i18n/zh-cn.js           → 1（其它主题翻译保留，未动）
+  uci show luci.themes                                             → 含 qwrt='/luci-static/design'，无 Design（若有用上面命令删）
+  LuCI 左侧：qwrt 主题下不再有「常用/管理」小字与「控制面板」菜单项（顶部主页图标仍可回首首页）
+  devmem 0x1fb550a0 32 → 0xF00700FA（986-03 WRED_EN=1）；devmem 0x1fb50098 32 → 0x00A102EB（bit22=0）
+  devmem 0x1fb50104 32 → 0x00002F20（PSE 空闲）；cat /sys/kernel/debug/ppe/summary → flow_stats: hardware、bind_rate=00020002
+  cat /etc/airoha-oc.conf                                          → 刷后会被重置为 1200/performance/1200000；
+                                                                     已从刷前快照恢复 1400/performance/1200000（5d2de23f）；
+                                                                     以后刷机仍需按同样方法恢复 1400
+  cat /sys/class/misc/hw_random/rng_current → 1faa1000.rng；entropy_avail=256
+
+四、回退
+  v21（20261221-ff201fe9）itb 49,538,316 B md5 539d9cb4eae745ccee124b25203219e3 sha256 63041846cc67cfdbc006ac9df75bae55e7847bfbcf9c8ef4170ee92e242b3b08，
+  在本目录 01-固件、五处「新版QWRT XG2010G 固件」与 GitHub Release tag 20261221-ff201fe9 均有保留；sysupgrade -T 后同法刷回即可。
+  v20（20261221-ff201fe8）itb 49,538,316 B md5 2cb72a6570bc67e0eb4602317ebc52fc，在 01-固件与 GitHub Release tag 20261221-ff201fe8。
+  v19（20261220-ff201fe7）itb 49,538,316 B md5 21854e7e5ba8af7b1b5f80bc1d514d1c，在 01-固件与 GitHub Release tag 20261220-ff201fe7。
+  v18（20261220-ff201fe6）itb 48,923,916 B md5 cd1168d7a3cdd1ef1109b57ed57ae822，在 01-固件与 GitHub Release tag 20261220-ff201fe6。
+⚠️ 红线：不要关 hw offload、不要拆 pse-buffer-guard.sh、不要改 network、不要删 bit22 清位、fwtool 参数别写反（-i 提取 / -I 写入）。

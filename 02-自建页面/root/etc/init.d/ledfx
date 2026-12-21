@@ -1,0 +1,60 @@
+#!/bin/sh /etc/rc.common
+# LED 灯效控制器 —— 只操作主状态灯 red/green/blue/white:status
+# 不碰 PON / WAN / LAN 网口灯（那些由 pon / netdev 触发器负责）
+# 配置在 /etc/config/ledfx，START=98 排在 led 服务(96)之后，避免被它覆盖
+
+START=98
+STOP=10
+USE_PROCD=1
+
+DAEMON=/usr/bin/ledfxd.lua
+
+extra_command "restore" "停止灯效服务并恢复出厂观感（绿色常亮）"
+
+restore() {
+	stop
+	local l
+	for l in red:status green:status blue:status white:status; do
+		[ -e "/sys/class/leds/$l/trigger" ] && echo none > "/sys/class/leds/$l/trigger"
+	done
+	echo 0 > /sys/class/leds/red:status/brightness 2>/dev/null
+	echo 0 > /sys/class/leds/blue:status/brightness 2>/dev/null
+	echo 0 > /sys/class/leds/white:status/brightness 2>/dev/null
+	echo 1 > /sys/class/leds/green:status/brightness 2>/dev/null
+}
+
+start_service() {
+	local mode speed color
+	config_load ledfx
+	config_get mode main mode "off"
+	config_get speed main speed "mid"
+	config_get color main color "3"
+
+	procd_open_instance
+	procd_set_param command /usr/bin/lua "$DAEMON" "$mode" "$speed" "$color"
+	procd_set_param respawn 3600 5 0
+	procd_close_instance
+}
+
+# 注意：这里刻意不恢复默认状态。restart = stop + start，如果 stop 时把灯拨回
+# 绿色常亮，每次切换灯效都会先绿闪一下，观感很差。所以让 LED 停在最后的状态，
+# 由新的守护进程进程立刻接管。真要恢复出厂观感用：/etc/init.d/ledfx restore
+stop_service() {
+	:
+}
+
+# 刻意不注册 procd_add_reload_trigger：rpcd 插件在 uci commit 后会显式 restart，
+# 两者叠加会导致一次切换把服务启停两遍（多一次 lua 启动开销）。只保留显式 restart。
+service_triggers() {
+	:
+}
+
+reload_service() {
+	stop
+	start
+}
+
+boot() {
+	# rc.common 的 boot() 默认会转调 start()，两种调用方式都能覆盖到
+	start "$@"
+}

@@ -1,0 +1,32 @@
+config ota 'settings'
+	option enabled '1'
+	# GitHub repository that publishes the firmware releases.
+	option repo 'pwrt2010g/xg2010g'
+	# API endpoint. Replace with a mirror when api.github.com is unreachable.
+	option api_url 'https://api.github.com'
+	# Optional flat CDN mirror that holds the same .itb files, e.g.
+	# https://cdn.example.com/firmware . The image is fetched from
+	# <download_base>/<asset-name>; empty means download from GitHub Releases.
+	option download_base ''
+	# Optional self-hosted mirror lines, comma or space separated, e.g.
+	# 'https://ota1.example.com https://ota2.example.com'. Every base becomes
+	# TWO rows in the latency table -- one probed over IPv4, one over IPv6 --
+	# and is used exactly like the public gh-proxies, but with a short path:
+	# the asset comes from <base>/<asset-name>, the release list from
+	# <base>/a/repos/<owner>/<repo>/releases. Splitting the families lets the
+	# table show a host as reachable on IPv4 while its IPv6 route is broken.
+	# The lowest-latency line wins the automatic pick. Empty disables it.
+	option self_mirror ''
+	# Include pre-releases in the update check.
+	option include_prerelease '0'
+	# Reuse a successful check for this many seconds (default 6 hours).
+	option cache_ttl '21600'
+	# Show the login notice once per LuCI login session.
+	option auto_check '1'
+	# Set to 1 only when the router cannot validate the TLS certificate
+	# (applies to the update check and to the image download).
+	option no_check_certificate '0'
+	# Set to 1 when the uplink has an IPv6 default route that cannot reach the
+	# mirrors (Cloudflare in particular): uclient-fetch would otherwise try AAAA
+	# first, stall until the timeout and report every CDN line as dead.
+	option force_ipv4 '0'

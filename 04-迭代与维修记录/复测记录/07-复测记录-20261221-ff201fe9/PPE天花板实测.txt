@@ -1,0 +1,50 @@
+SPDX-License-Identifier: CC-BY-SA-4.0
+v21（20261221-ff201fe9）PPE 天花板实测记录（第二次刷入后复测）
+================================================
+时间：2026-12-21 04:39–04:45（GMT+8）
+现机：192.168.0.1，QWRT 20261221-ff201fe9（04:36 第二次刷入，仅更新设计主题 style.js），内核 #10 SMP Dec 20 20:12:00 UTC 2026
+状态：三拨 UP（198.51.100.15/.242/.43），mwan3 6 online，oc.conf 已恢复 1400/performance（5d2de23f…），
+      flow_stats: hardware，bind_rate 00020002，PSE_FC_CFG=0x00A102EB，PSE_SHARE_BUF_STA=0x00002F20
+测试路径：有线 en7（192.168.0.100 直连 QWRT lan2）；WiFi en0（192.168.1.151 → Archer NAT 源 192.168.0.128 → QWRT lan1）
+
+一、三拨真实 IPv4 并发（6 作业 limit-rate 3m，20s；ustc 403 不计）
+  1) 有线：5 路 200（job1 123.129.244.15 40,925,668 B；job2 同 16,467,993 B；job3 1.92.76.132 40,935,492 B；
+     job4 同 16,467,993 B；job6 IPv6 fd00:874f:… 40,918,421 B；job5 403）；
+     BND IPv4 5T 按 pppoe_sid：65fd=3 / 88e5=5 / 8f07=20（三线全覆盖）；
+     conntrack [HW_OFFLOAD] 28 条；IPv4 5T total=176 bound=64；offload drops 12 类全 0
+  2) WiFi（en0→Archer NAT，源 .128）：5 路 200（2×16.47MB + 3×40.9MB）；
+     BND 按 sid：65fd=4 / 88e5=5 / 8f07=17；orig=192.168.0.128 8 条；
+     [HW_OFFLOAD] 29 条；IPv4 5T total=160 bound=52；drops 全 0
+
+二、2 层 VLAN 路由模拟（pon0.816ad 802.1ad/816 → pon0.816ad.100 802.1q/100，route 10.254.98.0/24，
+    neigh 00:00:5e:00:53:03 permanent，nft simqinq qft{lan1..4,pon0}，udp 45684 flow add @qft，fw4 临时 accept）
+  - 有线（192.168.0.100:55138 → 10.254.98.1:45684，150 包）：BND IPv4 5T eth=00:00:5e:00:53:14 ->
+    00:00:5e:00:53:03 vlan=816,100 ib1=612200cc；[HW_OFFLOAD]
+  - WiFi（192.168.0.128:60347 → 10.254.98.1:45684，150 包）：ib1=612200ce；[HW_OFFLOAD]
+  - drops 12 类全 0；ib1 高 16 位 0x6122（bit24 置位）与 v19/v20 同型，997-A 未影响路由 VLAN 流
+
+三、2 层 VLAN + macvlan 路由模拟（p816mac0 MAC 00:00:5e:00:53:12 on pon0.816ad.100，route 10.254.97.0/24，
+    neigh 00:00:5e:00:53:04，udp 45685 flow add）
+  - 有线：ib1=612200d0；WiFi：ib1=612200d2；eth 00:00:5e:00:53:12 -> 00:00:5e:00:53:04 vlan=816,100；
+    4 条 conntrack [HW_OFFLOAD]；drops 全 0
+
+四、4 流并发 CPU / 卸载（huaweicloud ls-lR.gz ×4，limit-rate 4m）
+  - 有线：4 路全 200（2×16.47MB+2×40.94MB）；CPU 0% usr / 2% sys / 97% idle；[HW_OFFLOAD] 24；IPv4 5T total=165 bound=58
+  - WiFi：4 路全 200；CPU 0% usr / 6% sys / 93% idle；[HW_OFFLOAD] 27；IPv4 5T total=181 bound=52
+
+五、997-A 桥接 TTL 对照
+  - 有线 .100→.249:9999（100 包 @10ms）：tcpdump 34 条 ttl 全 64（含 ICMP 引用内层 64）；
+    PPE BND IPv4 5T ib1=6000008f（bit24=0），[HW_OFFLOAD]
+  - WiFi .128→lan1→lan4（前轮同版内核实测：lan1 入 63→lan4 出 63，ICMP 引用 63；PPE ib1=6000011a bit24=0）
+  - 路由对照：.100→223.5.5.5 经 pppoe-wan1 出口 ttl 63（仍减 1）；2 层 VLAN 路由 ib1=6122… bit24 仍置
+
+六、全局指标
+  flow_stats: hardware；ppe0/ppe1 bind_rate=00020002；模块 ppe_bind_rate=2；
+  offload drops 12 类全 0；PSE_FC_CFG=0x00A102EB；PSE_SHARE_BUF_STA=0x00002F20；PSE 守卫日志无告警；
+  RNG 1faa1000.rng / entropy 256；dmesg 无 oops/panic/BUG；
+  测试后 nft 表恢复 fw4/mwan3/dnsmasq，临时设备/路由/邻居/conntrack 全清；配置 md5 与刷前一致
+
+七、结论
+  v21 相对 v20 只增不减：997-A、986-03、主题 qwrt 三处改动外，v20 的 PPE 能力全部保留且无回退；
+  三拨 IPv4 BND 三线覆盖（有线/WiFi）、2 层 VLAN、2 层 VLAN+macvlan 均正常绑定，drops 全 0，
+  bind_rate=2/2、flow_stats hardware、三项加速开关全开；桥接 TTL 64→64（有线/IPv6 已复核），路由流仍 64→63。

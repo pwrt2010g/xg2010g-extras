@@ -1,0 +1,66 @@
+#!/bin/sh
+# LuCI 后端：LED 灯效控制器（主状态灯 red/green/blue/white:status）
+# 只读写 /etc/config/ledfx，灯效本身由 /usr/bin/ledfxd.lua 守护进程执行
+
+. /usr/share/libubox/jshn.sh
+
+ledfx_ensure() {
+	[ -f /etc/config/ledfx ] || {
+		uci set ledfx.main=ledfx
+		uci set ledfx.main.mode=off
+		uci set ledfx.main.speed=mid
+		uci set ledfx.main.color=3
+		uci commit ledfx
+	}
+}
+
+ledfx_status() {
+	local mode speed color
+	mode=$(uci -q get ledfx.main.mode);   [ -n "$mode" ]   || mode=off
+	speed=$(uci -q get ledfx.main.speed); [ -n "$speed" ] || speed=mid
+	color=$(uci -q get ledfx.main.color); [ -n "$color" ] || color=3
+	printf '{"mode":"%s","speed":"%s","color":"%s"}\n' "$mode" "$speed" "$color"
+}
+
+ledfx_set() {
+	local mode speed color
+	json_load "$1"
+	json_get_var mode mode
+	json_get_var speed speed
+	json_get_var color color
+	[ -n "$mode" ]  || mode=off
+	[ -n "$speed" ] || speed=mid
+	[ -n "$color" ] || color=3
+
+	ledfx_ensure
+	uci set ledfx.main.mode="$mode"
+	uci set ledfx.main.speed="$speed"
+	uci set ledfx.main.color="$color"
+	uci commit ledfx
+
+	# 重启守护进程，新效果立刻生效
+	/etc/init.d/ledfx restart >/dev/null 2>&1
+
+	printf '{"result":"ok","mode":"%s","speed":"%s","color":"%s"}\n' \
+		"$mode" "$speed" "$color"
+}
+
+case "$1" in
+	list)
+		echo '{"getStatus":{},"setEffect":{"mode":"str","speed":"str","color":"str"}}'
+		;;
+	call)
+		case "$2" in
+			getStatus)
+				ledfx_status
+				;;
+			setEffect)
+				read input
+				ledfx_set "$input"
+				;;
+			*)
+				echo '{"error":"Invalid method"}'
+				;;
+		esac
+		;;
+esac

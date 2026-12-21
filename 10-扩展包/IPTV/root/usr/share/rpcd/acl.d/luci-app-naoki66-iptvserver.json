@@ -1,0 +1,15 @@
+{
+	"luci-app-naoki66-iptvserver": {
+		"description": "Configure rtp2httpd, its channel playlist and the EPG source",
+		"read": {
+			"uci": [ "rtp2httpd" ],
+			"ubus": { "luci.naoki66-iptvserver": [ "status" ] }
+		},
+		"write": {
+			"uci": [ "rtp2httpd" ],
+			"ubus": { "luci.naoki66-iptvserver": [ "apply", "restart", "playlist_prepare", "playlist_install", "playlist_delete" ] },
+			"cgi-io": [ "upload" ],
+			"file": { "/var/run/naoki66-iptvserver-upload/iptv.m3u": [ "write" ] }
+		}
+	}
+}

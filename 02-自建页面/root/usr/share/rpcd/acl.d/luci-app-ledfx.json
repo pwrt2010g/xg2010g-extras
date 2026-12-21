@@ -1,0 +1,15 @@
+{
+	"luci-app-ledfx": {
+		"description": "Grant access to the LED effect controller (main status LEDs)",
+		"read": {
+			"ubus": {
+				"luci.ledfx": [ "getStatus" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.ledfx": [ "setEffect" ]
+			}
+		}
+	}
+}

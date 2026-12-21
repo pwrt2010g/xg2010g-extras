@@ -1,0 +1,15 @@
+{
+	"luci-app-ponled": {
+		"description": "Grant access to the PON port LED mode controller (hole A / hole B)",
+		"read": {
+			"ubus": {
+				"luci.ponled": [ "getStatus", "listDevices" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.ponled": [ "setConfig" ]
+			}
+		}
+	}
+}

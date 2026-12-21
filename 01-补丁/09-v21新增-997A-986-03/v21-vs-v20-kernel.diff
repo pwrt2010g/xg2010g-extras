@@ -1,0 +1,142 @@
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -488,8 +488,11 @@
+ 				    FIELD_PREP(INET_DSCP_MASK,
+ 					       tuplehash->tuple.dscp));
+ 
+-	/* A bridge-family flowtable forwards at L2: never touch TTL. */
+-	if (flow_table->type->family != NFPROTO_BRIDGE)
++	/* Bridge-family flowtables and bridged inet flows forward at L2:
++	 * never touch TTL.
++	 */
++	if (flow_table->type->family != NFPROTO_BRIDGE &&
++	    !tuplehash->tuple.bridge_path)
+ 		ip_decrease_ttl(iph);
+ 	skb_clear_tstamp(skb);
+ 
+@@ -791,8 +794,11 @@
+ 				    FIELD_PREP(INET_DSCP_MASK,
+ 					       tuplehash->tuple.dscp));
+ 
+-	/* A bridge-family flowtable forwards at L2: never touch hop limit. */
+-	if (flow_table->type->family != NFPROTO_BRIDGE)
++	/* Bridge-family flowtables and bridged inet flows forward at L2:
++	 * never touch hop limit.
++	 */
++	if (flow_table->type->family != NFPROTO_BRIDGE &&
++	    !tuplehash->tuple.bridge_path)
+ 		ip6h->hop_limit--;
+ 	skb_clear_tstamp(skb);
+ 
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -2442,6 +2442,26 @@
+ 	}
+ 
+ 	return NULL;
++}
++
++static bool airoha_ppe_flow_is_bridged(int ingress_ifindex,
++				       struct net_device *odev)
++{
++	struct net_device *idev;
++	bool bridged = false;
++
++	if (!odev || ingress_ifindex <= 0 || !netif_is_bridge_port(odev))
++		return false;
++
++	rcu_read_lock();
++	idev = dev_get_by_index_rcu(dev_net(odev), ingress_ifindex);
++	if (idev && netif_is_bridge_port(idev) &&
++	    netdev_master_upper_dev_get_rcu(idev) ==
++	    netdev_master_upper_dev_get_rcu(odev))
++		bridged = true;
++	rcu_read_unlock();
++
++	return bridged;
+ }
+ 
+ static int airoha_ppe_flow_offload_replace(struct airoha_eth *eth,
+@@ -2453,9 +2473,10 @@
+ 	struct airoha_flow_data data = {};
+ 	struct net_device *odev = NULL;
+ 	struct flow_action_entry *act;
++	struct flow_match_meta meta;
+ 	u8 dsfield = 0, l4proto = 0, smac_id = AIROHA_PPE_SMAC_KEEP;
+ 	struct airoha_foe_entry hwe;
+-	int err, i, offload_type;
++	int err, i, offload_type, ingress_ifindex;
+ 	u16 addr_type = 0;
+ 
+ 	if (rhashtable_lookup(&eth->flow_table, &f->cookie,
+@@ -2467,6 +2488,9 @@
+ 		return -EOPNOTSUPP;
+ 	}
+ 
++	flow_rule_match_meta(rule, &meta);
++	ingress_ifindex = meta.key->ingress_ifindex;
++
+ 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_CONTROL)) {
+ 		struct flow_match_control match;
+ 
+@@ -2624,6 +2648,12 @@
+ 		return err;
+ 	}
+ 
++	/* Bridged flows are forwarded at L2: the PPE must not decrement
++	 * the TTL / hop limit.
++	 */
++	if (airoha_ppe_flow_is_bridged(ingress_ifindex, odev))
++		hwe.ib1 &= ~AIROHA_FOE_IB1_BIND_TTL;
++
+ 	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_PORTS)) {
+ 		struct flow_match_ports ports;
+ 
+--- a/drivers/net/ethernet/airoha/airoha_eth.c
++++ b/drivers/net/ethernet/airoha/airoha_eth.c
+@@ -1967,10 +1967,16 @@
+ 	}
+ 
+ 	/* Recalculate on configuration, packet arrival and every 250 us. */
+-	mask = TXQ_CNGST_DYN_EN | TXQ_CNGST_CFG_TRIGGER |
++	/* Stage WRED bands and probabilities before enabling congestion WRED. */
++	airoha_qdma_wr(qdma, REG_TXQ_WRED_NORM_CFG, 0x00c398a4);
++	airoha_qdma_wr(qdma, REG_TXQ_WRED_DEI_CFG, 0x00c398a4);
++	airoha_qdma_wr(qdma, REG_TXQ_WRED_NORM_PROB, 0x260d0502);
++	airoha_qdma_wr(qdma, REG_TXQ_WRED_DEI_PROB, 0x260d0502);
++
++	mask = TXQ_CNGST_DYN_EN | TXQ_CNGST_WRED_EN | TXQ_CNGST_CFG_TRIGGER |
+ 	       TXQ_CNGST_PACKET_TRIGGER | TXQ_CNGST_TIME_TRIGGER |
+ 	       TXQ_CNGST_TICKSEL_MASK;
+-	cfg = TXQ_CNGST_DYN_EN | TXQ_CNGST_CFG_TRIGGER |
++	cfg = TXQ_CNGST_DYN_EN | TXQ_CNGST_WRED_EN | TXQ_CNGST_CFG_TRIGGER |
+ 	      TXQ_CNGST_PACKET_TRIGGER | TXQ_CNGST_TIME_TRIGGER |
+ 	      FIELD_PREP(TXQ_CNGST_TICKSEL_MASK, 250);
+ 	airoha_qdma_rmw(qdma, REG_TXQ_CNGST_CFG, mask, cfg);
+--- a/drivers/net/ethernet/airoha/airoha_regs.h
++++ b/drivers/net/ethernet/airoha/airoha_regs.h
+@@ -786,6 +786,9 @@
+ #define INGRESS_SLOW_TICK_RATIO_MASK	GENMASK(29, 16)
+ #define INGRESS_FAST_TICK_MASK		GENMASK(15, 0)
+ 
++#define REG_TXQ_WRED_NORM_PROB		0x0080
++#define REG_TXQ_WRED_DEI_PROB		0x0084
++
+ #define REG_QUEUE_CLOSE_CFG(_n)		(0x00a0 + ((_n) & 0xfc))
+ #define TXQ_DISABLE_CHAN_QUEUE_MASK(_n, _m)	BIT((_m) + (((_n) & 0x3) << 3))
+ 
+@@ -865,10 +868,14 @@
+ #define GLB_SLOW_TICK_RATIO_MASK	GENMASK(29, 16)
+ #define GLB_FAST_TICK_MASK		GENMASK(15, 0)
+ 
++#define REG_TXQ_WRED_NORM_CFG		0x1090
++#define REG_TXQ_WRED_DEI_CFG		0x1094
++
+ #define REG_TXQ_CNGST_CFG		0x10a0
+ #define TXQ_CNGST_DROP_EN		BIT(31)
+ #define TXQ_CNGST_DEI_DROP_EN		BIT(30)
+ #define TXQ_CNGST_DYN_EN		BIT(29)
++#define TXQ_CNGST_WRED_EN		BIT(28)
+ #define TXQ_CNGST_CFG_TRIGGER		BIT(18)
+ #define TXQ_CNGST_PACKET_TRIGGER	BIT(17)
+ #define TXQ_CNGST_TIME_TRIGGER		BIT(16)

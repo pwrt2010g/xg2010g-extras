@@ -1,0 +1,305 @@
+#!/bin/sh
+
+# Keeps the channel playlist and its EPG header in sync with the LuCI settings
+# of the single rtp2httpd instance. Service management stays with the upstream
+# init script; this helper only restarts it so cached lists and guides are
+# discarded after a change.
+
+INIT_DIR=${NAOKI66_IPTV_INIT_DIR:-/etc/init.d}
+LOCK=${NAOKI66_IPTV_LOCK:-/var/run/naoki66-iptvserver.lock}
+PLAYLIST=${NAOKI66_IPTV_PLAYLIST:-/etc/naoki66-iptvserver/iptv.m3u}
+STAGE=${NAOKI66_IPTV_PLAYLIST_STAGE:-/var/run/naoki66-iptvserver-upload/iptv.m3u}
+CRONTAB=${NAOKI66_IPTV_CRONTAB:-/etc/crontabs/root}
+CRON_INIT=${NAOKI66_IPTV_CRON_INIT:-/etc/init.d/cron}
+SERVICE=rtp2httpd
+PLAYLIST_LIMIT=2097152
+EPG_DEFAULT_SOURCE=https://epg.pw/xmltv/epg_CN.xml.gz
+EPG_CRON_MARKER='# naoki66-iptvserver:epg'
+EPG_TIME_DEFAULT=04:30
+
+message() {
+	printf '%s\n' "$1"
+	[ "$1" = ok ]
+}
+
+native() {
+	# NAOKI66_IPTV_MANAGED keeps older gated init scripts from recursing.
+	NAOKI66_IPTV_MANAGED=1 "$INIT_DIR/$SERVICE" "$@" 9>&-
+}
+
+running() {
+	"$INIT_DIR/$SERVICE" running >/dev/null 2>&1 9>&-
+}
+
+stopped() {
+	local state
+	state=$(ubus call service list "{\"name\":\"$SERVICE\"}" 2>/dev/null) || return 1
+	# An instance can be between respawns and have no PID. Check both procd and the process table.
+	if printf '%s\n' "$state" | jsonfilter -e "@['$SERVICE'].instances.*" 2>/dev/null | grep -q .; then
+		return 1
+	fi
+	! pidof "$SERVICE" >/dev/null 2>&1
+}
+
+stop_service() {
+	local i=0
+	native stop >/dev/null 2>&1
+	while ! stopped; do
+		[ "$i" -lt 6 ] || return 1
+		i=$((i + 1))
+		sleep 1
+	done
+}
+
+start_service() {
+	local i=0
+	native "${1:-start}" >/dev/null 2>&1 || return 1
+	while ! { running && sleep 1 && running; }; do
+		[ "$i" -lt 5 ] || return 1
+		i=$((i + 1))
+		sleep 1
+	done
+}
+
+instance_section() {
+	local section
+	section=$(uci -q show "$SERVICE" 2>/dev/null |
+		grep -E "^$SERVICE\.[^.]+\.enabled='(1|on|true|yes|enabled)'$" |
+		head -n 1 | cut -d. -f2)
+	[ -n "$section" ] && printf '%s\n' "$section"
+}
+
+has_enabled_instance() {
+	[ -n "$(instance_section)" ]
+}
+
+instance_get() {
+	local section
+	section=$(instance_section) || return 0
+	uci -q get "$SERVICE.$section.$1"
+}
+
+epg_source_get() {
+	local src
+	src=$(instance_get epg_source)
+	printf '%s\n' "${src:-$EPG_DEFAULT_SOURCE}"
+}
+
+playlist_epg() {
+	[ -f "$PLAYLIST" ] || return 0
+	head -n 1 "$PLAYLIST" 2>/dev/null | sed -n 's/.*x-tvg-url="\([^"]*\)".*/\1/p'
+}
+
+prepare_playlist() {
+	(umask 077; mkdir -p "${STAGE%/*}") || { message playlist_io_error; return; }
+	message ok
+}
+
+refresh_playlist() {
+	local state
+	running || return 0
+	state=$(ubus call service list "{\"name\":\"$SERVICE\"}" 2>/dev/null) || return 1
+	if printf '%s\n' "$state" | jsonfilter -e "@['$SERVICE'].instances.*.command[*]" |
+	   grep -Fxq "file://$PLAYLIST"; then
+		# Restart through the native service while holding the helper lock. This
+		# also discards the cached list on deletion and works with periodic refresh off.
+		start_service restart || return 1
+	else
+		return 0
+	fi
+}
+
+install_playlist() {
+	local expected="$1" size tmp hash header bom
+	case "$expected" in ''|*[!0-9a-f]*) message playlist_retry; return ;; esac
+	[ "${#expected}" -eq 64 ] && [ -f "$STAGE" ] && [ ! -L "$STAGE" ] || { message playlist_retry; return; }
+	(umask 077; mkdir -p "${PLAYLIST%/*}") || { message playlist_io_error; return; }
+	tmp=$(mktemp "${PLAYLIST%/*}/.iptv.XXXXXX") || { message playlist_io_error; return; }
+	if ! head -c "$((PLAYLIST_LIMIT + 1))" "$STAGE" > "$tmp" || ! size=$(wc -c < "$tmp"); then
+		rm -f "$tmp"
+		message playlist_io_error
+		return
+	fi
+	if [ "$size" -gt "$PLAYLIST_LIMIT" ]; then
+		rm -f "$tmp" "$STAGE"
+		message playlist_too_large
+		return
+	fi
+	hash=$(sha256sum "$tmp")
+	if [ "${hash%% *}" != "$expected" ]; then
+		rm -f "$tmp"
+		message playlist_retry
+		return
+	fi
+	rm -f "$STAGE"
+	# Strip an optional UTF-8 BOM from the header check only; keep the uploaded bytes.
+	bom=$(printf '\357\273\277')
+	header=$(head -n 1 "$tmp")
+	if ! printf '%s\n' "${header#"$bom"}" | grep -Eq '^#EXTM3U([[:space:]]|$)' ||
+	   [ "$(tr -d '\000' < "$tmp" | wc -c)" -ne "$size" ]; then
+		rm -f "$tmp"
+		message playlist_invalid
+		return
+	fi
+	if ! mv -f "$tmp" "$PLAYLIST"; then
+		rm -f "$tmp"
+		message playlist_io_error
+		return
+	fi
+	# Apply the configured EPG source header before the refresh restart below.
+	sync_epg skip_restart || :
+	refresh_playlist || { message playlist_refresh_failed; return; }
+	message ok
+}
+
+delete_playlist() {
+	if [ ! -e "$PLAYLIST" ]; then
+		message ok
+		return
+	fi
+	rm -f "$PLAYLIST" || { message playlist_io_error; return; }
+	refresh_playlist || { message playlist_refresh_failed; return; }
+	message ok
+}
+
+epg_cron_entries() {
+	# Print one crontab line per configured HH:MM. Invalid or repeated times are
+	# skipped, and an empty or fully invalid list falls back to 04:30 so enabling
+	# the refresh never ends up without a scheduled time.
+	local when hour minute seen='' found=0
+	for when in $(instance_get epg_update_time); do
+		hour=${when%%:*}
+		minute=${when#*:}
+		case "$hour:$minute" in
+			[0-9]:[0-5][0-9]|[01][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) ;;
+			*) continue ;;
+		esac
+		case " $seen " in *" $hour:$minute "*) continue ;; esac
+		seen="$seen $hour:$minute"
+		found=1
+		printf '%s %s * * * /usr/libexec/naoki66-iptvserver epg-refresh %s\n' \
+			"$minute" "$hour" "$EPG_CRON_MARKER"
+	done
+	[ "$found" = 1 ] ||
+		printf '30 04 * * * /usr/libexec/naoki66-iptvserver epg-refresh %s\n' "$EPG_CRON_MARKER"
+}
+
+sync_epg() {
+	# sync_epg [skip_restart]
+	# 1) Rewrite the playlist #EXTM3U header x-tvg-url to the configured EPG source.
+	# 2) Install/remove the automatic EPG refresh cron entries.
+	# 3) Restart rtp2httpd when the header changed (unless skip_restart).
+	local skip_restart="$1" src daily strip rest changed=0
+	local cron_tmp crontab_file=$CRONTAB
+	src=$(epg_source_get)
+
+	daily=$(instance_get epg_daily_update)
+	case "$daily" in 1|on|true|yes|enabled) daily=1 ;; *) daily=0 ;; esac
+
+	# 1) playlist header
+	if [ -f "$PLAYLIST" ] && head -n 1 "$PLAYLIST" | grep -q '^#EXTM3U'; then
+		if ! head -n 1 "$PLAYLIST" | grep -qF "x-tvg-url=\"$src\""; then
+			strip=$(head -n 1 "$PLAYLIST" | sed 's/[[:space:]]x-tvg-url="[^"]*"//g')
+			rest=$(tail -n +2 "$PLAYLIST")
+			(umask 077; {
+				printf '%s x-tvg-url="%s"\n' "$strip" "$src"
+				[ -n "$rest" ] && printf '%s\n' "$rest"
+			} > "$PLAYLIST.tmp") || { rm -f "$PLAYLIST.tmp"; return 1; }
+			mv -f "$PLAYLIST.tmp" "$PLAYLIST" || { rm -f "$PLAYLIST.tmp"; return 1; }
+			changed=1
+		fi
+	fi
+
+	# 2) cron entries
+	if [ -f "$crontab_file" ]; then
+		cron_tmp=$(mktemp /tmp/.naoki66-epg-cron.XXXXXX) || return 1
+		grep -Fv "$EPG_CRON_MARKER" "$crontab_file" > "$cron_tmp" || :
+		if [ "$daily" = 1 ]; then
+			epg_cron_entries >> "$cron_tmp"
+		fi
+		if ! cmp -s "$cron_tmp" "$crontab_file"; then
+			cat "$cron_tmp" > "$crontab_file" || { rm -f "$cron_tmp"; return 1; }
+			"$CRON_INIT" restart >/dev/null 2>&1
+			changed=1
+		fi
+		rm -f "$cron_tmp"
+	fi
+
+	# 3) restart on header change so rtp2httpd picks up the new source
+	if [ "$changed" = 1 ] && [ "$skip_restart" != skip_restart ]; then
+		refresh_playlist || return 1
+	fi
+}
+
+epg_daily_refresh() {
+	sync_epg skip_restart || return 1
+	# A restart discards the cached guide; leave a stopped service alone.
+	running || return 0
+	start_service restart || return 1
+}
+
+apply_settings() {
+	# Rewrite the guide header before the restart below so one restart covers both.
+	local result=ok
+	sync_epg skip_restart || result=epg_sync_failed
+	if has_enabled_instance; then
+		start_service restart || result=start_failed
+	else
+		stop_service || result=stop_failed
+	fi
+	message "$result"
+}
+
+restart_service() {
+	if ! has_enabled_instance; then
+		stop_service && message ok || message stop_failed
+		return
+	fi
+	start_service restart && message ok || message start_failed
+}
+
+status() {
+	local rtp=false enabled=false playlist_size=-1 epg_header='' epg_source epg_daily=0 epg_time=''
+	pidof "$SERVICE" >/dev/null 2>&1 && rtp=true
+	has_enabled_instance && enabled=true
+	if [ -f "$PLAYLIST" ]; then
+		playlist_size=$(wc -c < "$PLAYLIST" 2>/dev/null) || playlist_size=-1
+		epg_header=$(playlist_epg)
+	fi
+	epg_source=$(epg_source_get)
+	epg_daily=$(instance_get epg_daily_update)
+	case "$epg_daily" in 1|on|true|yes|enabled) epg_daily=1 ;; *) epg_daily=0 ;; esac
+	epg_time=$(instance_get epg_update_time)
+	# Free-form UCI values must not break the JSON reply; drop quotes and backslashes.
+	epg_header=$(printf '%s' "$epg_header" | sed 's/[\\"]//g')
+	epg_source=$(printf '%s' "$epg_source" | sed 's/[\\"]//g')
+	printf '{"running":%s,"enabled":%s,"playlist_size":%d,"playlist_epg":"%s","epg_source":"%s","epg_daily":%s,"epg_time":"%s"}\n' \
+		"$rtp" "$enabled" "$playlist_size" "$epg_header" "$epg_source" "$epg_daily" "${epg_time:-$EPG_TIME_DEFAULT}"
+}
+
+case "$1" in
+	status) status; exit 0 ;;
+	playlist-prepare) prepare_playlist; exit 0 ;;
+esac
+
+{
+	if ! flock -w 10 -x 9; then
+		message busy
+		exit 1
+	fi
+	case "$1" in
+		apply|reconcile) apply_settings ;;
+		restart) restart_service ;;
+		# Older gated init scripts still forward native actions here.
+		native)
+			if [ "$2" = "$SERVICE" ]; then shift; fi
+			native "$2"
+			;;
+		halt) stop_service && message ok || message stop_failed ;;
+		playlist-install) install_playlist "$2" ;;
+		playlist-delete) delete_playlist ;;
+		epg-sync) sync_epg ;;
+		epg-refresh) epg_daily_refresh ;;
+		*) exit 1 ;;
+	esac
+} 9>"$LOCK"

@@ -1,0 +1,34 @@
+SPDX-License-Identifier: CC-BY-SA-4.0
+v22（20261221-ff201ff1）构建与验签记录
+================================================
+构建时间：2026-12-21 20:10–20:20（GMT+8）
+基线：v21 20261221-ff201fe9；只改 rootfs 6 个文件（2 处 rpcd ubus 泄漏热修 + 5 个版本文件），内核/模块/主题/配置零改动。
+
+一、rootfs
+  v22root.sqfs 43,823,104 B
+    md5    2ac28f7a5a00e3ae125d8c73121b3f9f
+    sha256 96282176bc6e00f6957d96ad9c12d9c14d829b409f201880c5c6852860e40d2c
+  unsquashfs -ll 对比 v21：4046 条清单 / 381 软链路径、权限、属主、dev/console 伪文件全同；
+  仅 2 个文件大小变化：usr/share/rpcd/ucode/luci 18307 → 18330 B；luci.vantage 34043 → 34345 B；
+  另 5 个版本文件内容长度不变（长度相同仅内容替换）。
+  热修文件 md5：luci.vantage 2c2a080df0581492f243418309eeabaf（34345 B）；ucode/luci 8ac8e342785037585e4c33d99581b551（18330 B）。
+
+二、FIT / fwtool
+  kernel-v21.gz 5,676,062 B md5 0d23ea8636d5b0d73f7214dcf4a534fa（直接复用 v21）
+  fdt-v21.dtb   32,482 B  md5 f8a5a3cdd8e99426ef206455435857da（直接复用 v21）
+  v22.its：description "QWRT XG2010G 20261221-ff201ff1 FIT"，load/entry 0x80200000，kernel/fdt hash crc32+sha1；
+  mkimage -E -B 0x1000 → fwtool -I 写入 meta（version/revision=20261221-ff201ff1，其余照抄 v21；meta.json 1268 B 无尾换行）
+  fwtool -i 回读与注入内容 cmp 逐字节一致；FIT crc32 kernel 34fc41d1 / sha1 c31327746631565255c1dd0f3854988eff8266ce；
+  内嵌 rootfs 偏移 5,713,920 处与 v22root.sqfs 逐字节一致。
+
+三、最终 ITB
+  49,538,316 B（与 v21 同大小）
+  md5    aff635f41cd42dd36beb1d4e35dde37a
+  sha256 4c8f9dbade647632c8840dfe3a9d318b2c9fe54f9d8a0208f17cd6607fd37572
+
+四、刷前验签与刷入
+  现机 fe9 上 sysupgrade -T /tmp/v22.itb → Signature check OK（rc=0）
+  20:19 保留设置 sysupgrade -v /tmp/v22.itb → 约 3 分钟上线；/etc/openwrt_version=20261221-ff201ff1；
+  两处热修文件 live+rom md5 2c2a080d… / 8ac8e342…；自检 check-20261221-ff201ff1-on-router.sh
+  （24,759 B md5 03fec65c7178ec27a9b5f3558fffb808，159 项）→ RESULT: PASS=159 FAIL=0（原始输出 check-v22-result-live.txt）；
+  20:51 测后复跑仍 PASS=159 FAIL=0。

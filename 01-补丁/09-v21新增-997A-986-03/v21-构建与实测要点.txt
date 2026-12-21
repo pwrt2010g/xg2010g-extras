@@ -1,0 +1,25 @@
+SPDX-License-Identifier: CC-BY-SA-4.0
+v21（20261221-ff201fe9）补丁与构建要点
+================================================
+基线：v20 20261221-ff201fe8（内核 6.18.60 #9）；构建树：linux-6.18.60-v21（cp -ac 自 v20 树）
+构建环境：docker zwrt-pack:bookworm；make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j10 Image
+  KBUILD_BUILD_TIMESTAMP='Sun Dec 20 20:12:00 UTC 2026' KBUILD_BUILD_VERSION=10 USER=root HOST=3482f848d693
+内核：6.18.60 #10 SMP Sun Dec 20 20:12:00 UTC 2026；Image 14,088,200 B md5 d6ee7325f087baea8c2c87eaa7177517；kernel-v21.gz 5,676,062 B md5 0d23ea8636d5b0d73f7214dcf4a534fa
+模块：nf_flow_table.ko 58,952 B md5 932256a6ce815d78b14941f461cbd18a（strip --strip-debug；nm -u 88 符号与 v20 一致）；inet/nft 未重编
+rootfs：43,823,104 B md5 9972c4b156ef6d51b88c1571bacc50ad sha256 467ccd8e521db7d7b57f185bcaabb609a0abf54df5da4618aa42324fff618be4；itb 49,538,316 B md5 539d9cb4eae745ccee124b25203219e3 sha256 63041846cc67cfdbc006ac9df75bae55e7847bfbcf9c8ef4170ee92e242b3b08
+
+补丁 1（997-A，4 hunk）：
+  net/netfilter/nf_flow_table_ip.c：IPv4/IPv6 守卫加 `!tuplehash->tuple.bridge_path`
+  drivers/net/ethernet/airoha/airoha_ppe.c：新增 airoha_ppe_flow_is_bridged(ingress_ifindex, odev)，
+    meta.ingress_ifindex 与 FLOW_ACTION_REDIRECT 的 odev 均为同一 bridge 的 port 时判桥接；
+    airoha_ppe_foe_entry_prepare 成功后 `hwe.ib1 &= ~AIROHA_FOE_IB1_BIND_TTL`
+补丁 2（986-03，2 hunk）：
+  drivers/net/ethernet/airoha/airoha_eth.c：airoha_qdma_init_lan_sram_congestion() 写
+    WRED_NORM/DEI_CFG=0x00C398A4、WRED_NORM/DEI_PROB=0x260D0502，CNGST_CFG 加 TXQ_CNGST_WRED_EN(bit28)
+  drivers/net/ethernet/airoha/airoha_regs.h：新增 REG_TXQ_WRED_NORM/DEI_CFG(0x1090/0x1094)、
+    REG_TXQ_WRED_NORM/DEI_PROB(0x0080/0x0084)、TXQ_CNGST_WRED_EN BIT(28)
+主题（非内核）：
+  www/luci-static/design/js/style.js：GROUPS={} + removeMenuItems() 删侧栏 a[data-title="Dashboard"] 的 li
+实测寄存器：QDMA0 0x1fb550a0=0xF00700FA、0x1fb55090/94=0x00C398A4、0x1fb54080/84=0x260D0502；WAN 0x1fb570a0=0xE00700FA
+实测 TTL：桥接 IPv4 有线 100 包全 64（ICMP 引用 64）、PPE ib1=6000008f（bit24=0）；IPv6 hlim/引用 64 ib1=6a0000e4；
+  WiFi .128→lan1→lan4 入 63→出 63 ib1=6000011a；路由流仍 64→63

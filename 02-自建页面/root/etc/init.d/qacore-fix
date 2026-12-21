@@ -1,0 +1,66 @@
+#!/bin/sh /etc/rc.common
+# Keep QWRT core services enabled even when an older overlay carries whiteouts
+# that hide their /etc/rc.d links after sysupgrade (seen with ledfx/ponled/ocboot).
+START=99
+STOP=10
+
+start() {
+	local svc link
+	for svc in ledfx ponled airoha-overclock ppe-bind-rate mwan3 pse-buffer-guard; do
+		case "$svc" in
+			ledfx) link=/etc/rc.d/S98ledfx ;;
+			ponled) link=/etc/rc.d/S99ponled ;;
+			airoha-overclock) link=/etc/rc.d/S99airoha-overclock ;;
+			ppe-bind-rate) link=/etc/rc.d/S11ppe-bind-rate ;;
+			mwan3) link=/etc/rc.d/S20mwan3 ;;
+			pse-buffer-guard) link=/etc/rc.d/S99pse-buffer-guard ;;
+			*) continue ;;
+		esac
+		# 用户明确在 ocboot 页面关闭了开机自动超频：不要替它重建启动项
+		[ "$svc" = "airoha-overclock" ] && [ -e /etc/airoha-oc.user-off ] && continue
+		[ -x "/etc/init.d/$svc" ] || continue
+		if [ ! -L "$link" ]; then
+			/etc/init.d/$svc enable 2>/dev/null
+			/etc/init.d/$svc start 2>/dev/null
+		elif ! /etc/init.d/$svc enabled 2>/dev/null; then
+			/etc/init.d/$svc enable 2>/dev/null
+		fi
+	done
+	# Re-assert the early PPE bind rate in case S11 ran before a whiteout was repaired.
+	[ -w /sys/module/airoha_eth/parameters/ppe_bind_rate ] && echo 2 > /sys/module/airoha_eth/parameters/ppe_bind_rate
+	[ -e /sys/kernel/debug/ppe/bind_rate ] && echo "2 2" > /sys/kernel/debug/ppe/bind_rate
+	# 超频关闭时（无 S99airoha-overclock）恢复用户在 ocboot 页保存的最高频率上限与调频策略；
+	# 超频开启时由 airoha-oc-guard.sh 接管（performance / 1200 MHz），这里不覆盖。
+	if ! ls /etc/rc.d 2>/dev/null | grep -qE '^S[0-9]+airoha-overclock$' && [ -r /etc/airoha-oc.conf ]; then
+		(
+			GOVERNOR=""
+			MAX_FREQ=""
+			. /etc/airoha-oc.conf 2>/dev/null
+			p=/sys/devices/system/cpu/cpufreq/policy0
+			# 先恢复最高频率上限，再恢复调频策略
+			avail_f=$(cat "$p/scaling_available_frequencies" 2>/dev/null)
+			if [ "$(cat /sys/devices/system/cpu/cpufreq/boost 2>/dev/null)" = "1" ]; then
+				avail_f="$avail_f $(cat "$p/scaling_boost_frequencies" 2>/dev/null)"
+			fi
+			case "$MAX_FREQ" in
+				''|*[!0-9]*) ;;
+				*)
+					if echo "$avail_f" | grep -qw "$MAX_FREQ"; then
+						echo "$MAX_FREQ" > "$p/scaling_max_freq" 2>/dev/null
+					fi
+					;;
+			esac
+			case "$GOVERNOR" in
+				''|*[!a-z]*) ;;
+				*)
+					avail_g=$(cat "$p/scaling_available_governors" 2>/dev/null)
+					if echo "$avail_g" | grep -qw "$GOVERNOR"; then
+						echo "$GOVERNOR" > "$p/scaling_governor" 2>/dev/null
+					fi
+					;;
+			esac
+		)
+	fi
+	return 0
+}
+boot() { start; }

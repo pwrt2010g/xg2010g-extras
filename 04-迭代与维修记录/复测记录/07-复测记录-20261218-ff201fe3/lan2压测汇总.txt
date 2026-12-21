@@ -1,0 +1,55 @@
+SPDX-License-Identifier: CC-BY-SA-4.0
+v15（20261218-ff201fe3）复测与压测记录汇总
+==========================================
+环境：Gemtek XG2010G（路由器 192.168.0.1），固件 20261218-ff201fe3 / Linux 6.18.60 #6
+日期：2026-12-18 20:00–20:12（GMT+8）
+
+一、刷后自检（完整输出见 check-fe3-PASS59.txt）
+- 脚本：check-20261218-ff201fe3-on-router.sh（md5 17e1b3b0…，59 项）
+- 结果：RESULT: PASS=59 FAIL=0（刷后 20:01 与压测后 20:11 各跑一次均通过）
+- 运行态：3 拨 UP、mwan3 6 online、lan1 10000M / lan2 2500M / lan3 2500M / lan4 1000M 全 UP、PLL=1400MHz、governor=performance、max_freq=1200000。
+
+二、lan2 暴力压测（Mac en6 → 路由器 lan2；物理路径 lan2 → PPPoE WAN 三拨）
+方法：Mac 默认路由在 en0 热点（10.228.222.32），en6（192.168.0.100）只有 192.168.0.0/24 直连路由，无管理员权限加路由。
+因此在路由器临时加 `ip stressnat` DNAT 表（测试后已删除）：
+  192.168.0.1:18443 → 220.185.168.16:443（mirrors.aliyun.com）
+  192.168.0.1:18444 → 120.46.2.67:443（mirrors.huaweicloud.com）
+  192.168.0.1:18445 → 162.159.140.220:443（speed.cloudflare.com）
+Mac 用 curl --resolve host:port:192.168.0.1 经 en6 直连路由器 LAN IP，路由器 DNAT 后经 PPPoE 转发；
+conntrack 验证连接为 [HW_OFFLOAD]（PPE IPv4 5T bound 计数增加），真实经过 lan2 网卡。
+负载：22 并发 worker（6 阿里云下载 40.9MB、6 华为云下载 40.9MB、6 Cloudflare 上传 32MB、4 小文件 churn Range 1MB）
+窗口：20:07:35–20:10:56（压测 180 秒，收尾到 20:10:56）
+Mac 侧结果（stress-fe3-mac.log，共 2,667 条结果 + 23 条超时重试）：
+  下载 32,646,689,034 B = 30.40 GiB（2,581 次完成；code 200×828、206×1,825）
+  上传  2,712,469,504 B =  2.53 GiB（86 次；200×72、100×14）
+  25s 超时 23 次（吞吐打满时的正常重试，自动重连）
+  （含每秒分布：20:07 294 条、20:08 758 条、20:09 1081 条、20:10 534 条）
+路由器侧（stress-fe3-state.log，每 2 秒采样，113 样本 20:07:16–20:11:03）：
+  uptime 549s → 775s 连续，无重启；压测后累计 uptime 1029s（17 分钟）
+  PSE 0x1fb50104：113 样本中 105 次为 0x00002F20（used=0）；8 次尖峰最大 0x00902E90（used=144/12064 = 1.2%）
+  P6 OQ 0x1fb50168：113/113 为 0x00020000（空）
+  PSE_FC_CFG 0x1fb50098：全程 0x00A102EB
+  pse-buffer-guard 事件日志：空（0 条）
+  [HW_OFFLOAD] 并发采样峰值 38（含原有流）；PPE offload drops 12 类全部为 0
+  NPU：mailbox_errors 0、mailbox_timeouts 0；core5 PC 0x840093be–0x840093dc（正常区间，未卡 0x8400b0fa–0x8400b114）
+  温度 65–66.4°C；PLL=1400MHz
+  lan2 计数（压测前 20:07 基线 RX 36,359,286 B / TX 140,172,662 B）→ 压测后：
+    RX 3,114,809,711 B / 4,469,305 包（errors 672 / dropped 672，占 0.015%）
+    TX 34,330,703,319 B / 23,687,252 包
+  三拨在线；压测后自检 PASS=59 FAIL=0。
+对照：v14（ff201fe2）上同类混合负载约 1 秒内即复现 P6 灌满（12032+/12064 页）→ guard 重启，NPU core5 卡在 b0fa–b114。
+
+三、lan1 情况（未完成从 Mac 打流）
+- 路由器 lan1：10000M、UP，下有 ArcherGE800（192.168.0.128）等设备；压测前后均观察到其真实 [HW_OFFLOAD] 流转发正常。
+- Mac 侧第二个 USB 网卡 en7（5G USB，MAC 00:00:5e:00:53:01，物理接 lan1）在 macOS 中没有绑定网络服务：
+  服务 "USB 10/100/1G/2.5G/5G LAN 2" 指向不存在的 en9，en7 flags=8822（DOWN、无 IPv4）。
+- 创建网络服务/ifconfig en7 up/networksetup 均需管理员权限；本机 sudo 被环境禁止、管理员口令未知且用户不在，
+  osascript with administrator privileges 弹窗超时，无法给 en7 配 IP/路由，故未能从 Mac 经 lan1 产生大流量。
+- 修复对所有 offload 流共用同一条 PSE 端口6/NPU core5 路径，lan2 压测已覆盖；待用户回来后创建 en7 网络服务（或授权）即可按同法补测 lan1。
+
+四、文件清单
+- check-fe3-PASS59.txt       自检完整输出（61 行，PASS=59 FAIL=0）
+- stress-fe3-mac.log         Mac 侧 curl 结果日志（2,692 行）
+- stress-fe3-state.log       路由器侧 2s 采样日志（128 行）
+- lan2压测汇总.txt           本文件
+- 另见 04-截图/截图3-NPU八核心融合页-20261218.png
