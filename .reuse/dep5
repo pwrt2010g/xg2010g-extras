@@ -1,0 +1,23 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: xg2010g-extras
+Source: https://github.com/pwrt2010g/xg2010g-extras
+
+Files: 02-自建页面/root/*
+Copyright: 2026 pwrt2010g
+License: GPL-2.0-or-later
+
+Files: 03-主题/qwrt/root/*
+Copyright: 2026 pwrt2010g
+License: GPL-2.0-or-later
+
+Files: 03-主题/pwrt2010g/* 03-主题/maofan/* 10-扩展包/*
+Copyright: third-party authors (see THIRD-PARTY.md)
+License: GPL-2.0-or-later
+
+Files: *.patch *.diff *.json
+Copyright: upstream authors and 2026 pwrt2010g
+License: GPL-2.0-or-later
+
+Files: *SUMS.txt *.log 07-关键运行件/MD5-关键运行件.txt .reuse/dep5 scripts/spdx_dep5.py
+Copyright: 2026 pwrt2010g
+License: CC-BY-SA-4.0

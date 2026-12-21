@@ -30,19 +30,20 @@ for f in "${FILES[@]}"; do
 done
 if [ "$bin" -eq 0 ]; then ok "gate1 zero-binary: 0 binary files tracked (${#FILES[@]} files)"; else bad "gate1 zero-binary: $bin binary files tracked"; fi
 
-# Gate 2: SPDX header on self-authored text files (patches/diffs/json exempt; third-party prefixes exempt)
-miss=0; spdx=0
+# Gate 2: SPDX coverage (in-file header or .reuse/dep5 pattern)
+miss=0; spdx=0; depn=0
+DEPCOV=()
+if [ -f .reuse/dep5 ] && [ -f scripts/spdx_dep5.py ]; then
+  mapfile -t DEPCOV < <(python3 scripts/spdx_dep5.py .reuse/dep5 "${FILES[@]}")
+fi
+in_dep() { local x; for x in "${DEPCOV[@]:-}"; do [ "$x" = "$1" ] && return 0; done; return 1; }
 for f in "${FILES[@]}"; do
-  case "$f" in *.patch|*.diff|*.json|*.yml|*.yaml|LICENSE|.gitignore|*SUMS.txt|MD5-关键运行件.txt) continue;; esac
-  skip=0
-  for p in $THIRD_PARTY_PREFIXES; do case "$f" in "$p"*) skip=1;; esac; done
-  [ "$skip" = 1 ] && continue
-  case "${f##*.}" in
-    md|txt|sh|js|uc|lua|css|htm|html|svg|py|c|h|mk)
-      if grep -q "SPDX-License-Identifier" "$f" 2>/dev/null; then spdx=$((spdx+1)); else echo "  missing-spdx: $f"; miss=$((miss+1)); fi;;
-  esac
+  case "$f" in *.itb|*.png|*.ko|*.bin|*.so|*.gz) continue;; esac
+  if grep -q "SPDX-License-Identifier" "$f" 2>/dev/null; then spdx=$((spdx+1))
+  elif in_dep "$f"; then depn=$((depn+1))
+  else echo "  missing-spdx: $f"; miss=$((miss+1)); fi
 done
-if [ "$miss" -eq 0 ]; then ok "gate2 spdx: $spdx self-authored files carry SPDX headers"; else bad "gate2 spdx: $miss files missing SPDX"; fi
+if [ "$miss" -eq 0 ]; then ok "gate2 spdx: $spdx header + $depn dep5 = $((spdx+depn)) files (100%)"; else bad "gate2 spdx: $miss files without header or dep5 coverage"; fi
 
 # Gate 3: privacy (real WAN IPv4/IPv6 prefixes, hardware MACs, LOID tail)
 priv=0

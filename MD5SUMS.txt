@@ -1,3 +1,4 @@
+e311dd5975f40f1273f3a5362115fa7f  .reuse/dep5
 536755dee30178ecf36981d0a152a25a  01-补丁/00-README-补丁说明.md
 4e2472dea7313e0bed3d461bafca1eba  01-补丁/01-官方1203全量218/029-05-v6.19-spi-airoha-remove-unnecessary-restriction-length.patch
 b868b1badc2c8ba03bd846887f7cbb3e  01-补丁/01-官方1203全量218/029-06-v6.19-spi-airoha-remove-unnecessary-switch-to-non-dma-mode.patch
@@ -698,7 +699,9 @@ ccedae5ff3e25ce0f3f75916e2c558ac  LICENSE
 a2de70ed927db266465b21829ab40211  README.md
 6a5049559cc43be10cbe314a44f9c9b5  SPDX-COVERAGE.md
 c6d89442086fe29d748f6d347feb12bb  THIRD-PARTY.md
-6c010990343a3ec31e02940a60ba1045  scripts/check_cleanroom.sh
+98b39c892f780ce75527e860638fe6ff  scripts/check_cleanroom.sh
 fb77a0394f496780945c3f93f7a734b4  scripts/cleanroom.env
+bf804912283c215f5a75a17237f99b86  scripts/spdx_dep5.py
 a8fcc6bab4917ed1951c180f91a1675b  tests/contract/contract_abi.c
-e3102df7bf04d224d642708981b6c7bc  tests/run_tests.sh
+9939a98711de096c75feb0c3ba619b22  tests/run_tests.sh
+abfe4f65db73ebdd0171c2d15d00cd2f  tests/unit/test_ppe_ib1.c
