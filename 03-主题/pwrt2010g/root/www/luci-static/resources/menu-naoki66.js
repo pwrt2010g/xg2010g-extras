@@ -266,13 +266,13 @@ return baseclass.extend({
 		if (!C || !root)
 			return;
 
-		const categories = ui.menu.getChildren(root).map((cat) => ({
+		const categories = ui.menu.getChildren(root).filter((cat) => cat.name !== 'dashboard').map((cat) => ({
 			name: cat.name,
 			title: C.t(_(cat.title)),
 			path: root.name + '/' + cat.name,
 			url: L.url(root.name, cat.name),
 			// Argon settings belong to the retired shell, including in the menu picker.
-			children: ui.menu.getChildren(cat).filter((ch) => ch.name !== 'argon-config').map((ch) => ({
+			children: ui.menu.getChildren(cat).filter((ch) => ch.name !== 'argon-config' && ch.name !== 'dashboard').map((ch) => ({
 				name: ch.name,
 				title: C.t(_(ch.title)),
 				path: root.name + '/' + cat.name + '/' + ch.name,

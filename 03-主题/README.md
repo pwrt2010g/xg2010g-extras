@@ -58,3 +58,11 @@ rm -f /tmp/luci-indexcache* ; rm -rf /tmp/luci-modulecache/
 
 - 权限：静态文件 644、目录 755；脚本/rpcd 755；`usr/libexec/maofan-*` 755；`etc/init.d/*` 755。
 - `03-主题` 除 `etc/init.d/luci-theme-design`（本次补入）与 `etc/init.d/maofan-collector` 外均为 v21 现机原文件（见根目录 `MD5SUMS.txt`）；`etc/config/*` 个人设置未收录。
+
+## 本地微调（2026-12-21）
+
+仅 `pwrt2010g`（naoki66/Carbon）与 `maofan` 两套主题的前端菜单渲染做了微调（见 `本地微调-20261221/`）：
+- `pwrt2010g`：隐藏侧栏「控制面板」（`menu-naoki66.js` 过滤 `dashboard` 节点）；去掉分节小字「常用」「系统」「全部设置」（`carbon.js` 两处 `cb-nav-sect`）；`js-version` 改 `20261221menufix` 用于缓存刷新。
+- `maofan`：隐藏顶栏/页签「控制面板」（`menu-maofan.js` 过滤 `dashboard`）；「Maofan 概览」保留。
+- `qwrt`（design）未动（`style.js` 仍为 v21 版本 `2753590e…`）。本目录下 `pwrt2010g/`、`maofan/` 的 `root/` 副本已同步为改后文件；`THIRD-PARTY` 说明不变。
+- 已并入 v22 重打 rootfs（`20261221-ff201ff1`，rootfs md5 `ddd7d491…` / itb md5 `33b7a39b…`）并保留设置刷入现机；后续 apk 升级对应主题包可能覆盖这 4 个文件，升后复查 md5。

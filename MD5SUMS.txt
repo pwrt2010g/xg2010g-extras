@@ -322,7 +322,7 @@ de4ae9964c43c144bb2735443988dcca  02-自建页面/root/www/luci-static/resources
 d6d820a8535555fb913f6ba27900ea89  02-自建页面/root/www/luci-static/resources/view/ponled/mode.js
 04829cbe14e37143ce9198effc721287  02-自建页面/root/www/luci-static/resources/view/status/include/35_pon.js
 21dae5c25e055d20060fded973fe8fd0  02-自建页面/root/www/luci-static/resources/view/status/include/90_mwan3.js
-650478c5998d5d3e4ff9e93008e42fdb  03-主题/README.md
+eac3e98cb8758647db9c80073d793e71  03-主题/README.md
 c682588e6ebfc595510d602e979a258e  03-主题/maofan/root/etc/init.d/maofan-collector
 c682588e6ebfc595510d602e979a258e  03-主题/maofan/root/etc/rc.d/K10maofan-collector
 c682588e6ebfc595510d602e979a258e  03-主题/maofan/root/etc/rc.d/S95maofan-collector
@@ -361,7 +361,7 @@ ccc8eb3ec4cc4db4842a7dc56358803c  03-主题/maofan/root/www/luci-static/maofan/m
 0aa3510761dfb011283f1b16e5f46fb4  03-主题/maofan/root/www/luci-static/resources/maofan/dashboard.css
 d42ba53f65d49ef29e887bab5958a124  03-主题/maofan/root/www/luci-static/resources/maofan/dashboard.js
 f85004861df82e8af1bc85d6e3a3124f  03-主题/maofan/root/www/luci-static/resources/maofan/overlays.js
-bd8c1223b7f30784a41d8c7e80c9011e  03-主题/maofan/root/www/luci-static/resources/menu-maofan.js
+9c3639c9c5dd811b5508ae8f0df1f77f  03-主题/maofan/root/www/luci-static/resources/menu-maofan.js
 ad1b3d27345065f821ef691e2acbdf58  03-主题/maofan/root/www/luci-static/resources/view/maofan/overview.js
 07f375a6ae91c6e85121744be561893e  03-主题/pwrt2010g/root/usr/libexec/rpcd/luci.naoki66
 322ef791a1dacba9f078f13671427905  03-主题/pwrt2010g/root/usr/libexec/rpcd/luci.vantage.ports
@@ -384,7 +384,7 @@ bb12af4738343d95151cd848b62ecca9  03-主题/pwrt2010g/root/usr/share/ucode/luci/
 4e942f572ca2f55f307297fb8c266785  03-主题/pwrt2010g/root/www/luci-static/naoki66/background/README.md
 89d3e1d2df409d2a1dbd70b5068246f0  03-主题/pwrt2010g/root/www/luci-static/naoki66/brands.js
 0b218409fbc1cb6437aeba5c80f2fa53  03-主题/pwrt2010g/root/www/luci-static/naoki66/carbon.css
-4c6a56d20538963b28cac60d9fd1355f  03-主题/pwrt2010g/root/www/luci-static/naoki66/carbon.js
+fcf6754b92321ce0836d0bb5016bca18  03-主题/pwrt2010g/root/www/luci-static/naoki66/carbon.js
 30cadb8aa5066cd6321600ad50f36f54  03-主题/pwrt2010g/root/www/luci-static/naoki66/css/admin.css
 0d76209e15308c588cfde3e4d765da6a  03-主题/pwrt2010g/root/www/luci-static/naoki66/css/base.css
 7f6df3ba2708ee9e166d3ba1e09e250d  03-主题/pwrt2010g/root/www/luci-static/naoki66/css/cascade.css
@@ -443,9 +443,9 @@ e7eb27461b4e1a1cbe3919a9d64575e3  03-主题/pwrt2010g/root/www/luci-static/naoki
 bcea000be851bf62eb65d20e3a43df8a  03-主题/pwrt2010g/root/www/luci-static/naoki66/img/argon.svg
 99d31d9520b73ab5af89168dd21b03b2  03-主题/pwrt2010g/root/www/luci-static/naoki66/img/volume_high.svg
 eb5b81c2ab590dd94ec6398e0af1e74d  03-主题/pwrt2010g/root/www/luci-static/naoki66/img/volume_off.svg
-232ea12a259e55169f03cfe69b3b9e88  03-主题/pwrt2010g/root/www/luci-static/naoki66/js-version
+ae64dfc09d5e1a5422bcb8f78c475f44  03-主题/pwrt2010g/root/www/luci-static/naoki66/js-version
 cdebbf6bd412a4cbabe43386933f93fa  03-主题/pwrt2010g/root/www/luci-static/naoki66/logo.svg
-bdfbd50ed0ead0395c2d1d4c8c32cbda  03-主题/pwrt2010g/root/www/luci-static/resources/menu-naoki66.js
+3e4bce7f7b02c78c3e8237f79dff3ade  03-主题/pwrt2010g/root/www/luci-static/resources/menu-naoki66.js
 c1b900e9b7ade4f5a5fb0b6a9ecae1ed  03-主题/pwrt2010g/root/www/luci-static/resources/naoki66-netpath.js
 85f3ff0b0cd3398eace0dc0879e206e4  03-主题/pwrt2010g/root/www/luci-static/resources/naoki66/backdrop.js
 044f75d296a0905416353c786f98c06e  03-主题/pwrt2010g/root/www/luci-static/resources/naoki66/carbontraffic.js
@@ -485,6 +485,10 @@ e55cf78974d282d423ece6b620d18f3d  03-主题/qwrt/root/www/luci-static/design/js/
 2753590ed518aefc695f13de9705c812  03-主题/qwrt/root/www/luci-static/design/js/style.js
 671040500e717f5d8cbbd18ca5ea6e34  03-主题/qwrt/root/www/luci-static/design/manifest.json
 f9228c40bdc5cfb6229c602fe677d673  03-主题/qwrt/root/www/luci-static/resources/menu-design.js
+4699869d154a1b730feb315c95f71a33  03-主题/本地微调-20261221/README.md
+a86cb3d14d08e1b5730c928057f774a6  03-主题/本地微调-20261221/carbon.js.diff
+e76cdd6ab6131677cd3565909ae74859  03-主题/本地微调-20261221/menu-maofan.js.diff
+4b7b93bb2a20734837e0f83e0d85eae1  03-主题/本地微调-20261221/menu-naoki66.js.diff
 3a8e2309917f193ca261aea8fa419763  04-迭代与维修记录/README.md
 c5cfac269062dccded24ef41ba28efd0  04-迭代与维修记录/Release说明/Release说明-20261217v12.md
 11574c063b27e8d28d4906f1f4ea9015  04-迭代与维修记录/Release说明/Release说明-20261218-ff201fe1.md

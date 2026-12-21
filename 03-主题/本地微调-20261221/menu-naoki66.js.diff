@@ -1,0 +1,18 @@
+--- /Users/admin/WorkBuddy/2026-10-20-06-47-29/v22主题微调-隐藏控制面板-20261221/orig/menu-naoki66.js	2026-12-21 22:55:32
++++ /Users/admin/WorkBuddy/2026-10-20-06-47-29/v22主题微调-隐藏控制面板-20261221/new/menu-naoki66.js	2026-12-21 22:55:37
+@@ -266,13 +266,13 @@
+ 		if (!C || !root)
+ 			return;
+ 
+-		const categories = ui.menu.getChildren(root).map((cat) => ({
++		const categories = ui.menu.getChildren(root).filter((cat) => cat.name !== 'dashboard').map((cat) => ({
+ 			name: cat.name,
+ 			title: C.t(_(cat.title)),
+ 			path: root.name + '/' + cat.name,
+ 			url: L.url(root.name, cat.name),
+ 			// Argon settings belong to the retired shell, including in the menu picker.
+-			children: ui.menu.getChildren(cat).filter((ch) => ch.name !== 'argon-config').map((ch) => ({
++			children: ui.menu.getChildren(cat).filter((ch) => ch.name !== 'argon-config' && ch.name !== 'dashboard').map((ch) => ({
+ 				name: ch.name,
+ 				title: C.t(_(ch.title)),
+ 				path: root.name + '/' + cat.name + '/' + ch.name,

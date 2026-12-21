@@ -1,0 +1,20 @@
+--- /Users/admin/WorkBuddy/2026-10-20-06-47-29/v22主题微调-隐藏控制面板-20261221/orig/menu-maofan.js	2026-12-21 22:55:32
++++ /Users/admin/WorkBuddy/2026-10-20-06-47-29/v22主题微调-隐藏控制面板-20261221/new/menu-maofan.js	2026-12-21 22:55:37
+@@ -31,7 +31,7 @@
+ 			return E([]);
+ 
+ 		var ul = E('ul', { 'class': 'tabs' });
+-		var children = ui.menu.getChildren(tree);
++		var children = ui.menu.getChildren(tree).filter(function(c) { return c.name !== 'dashboard'; });
+ 		var activeNode = null;
+ 
+ 		children.forEach(function(child) {
+@@ -64,7 +64,7 @@
+ 		if (!ul)
+ 			return E([]);
+ 
+-		var children = ui.menu.getChildren(tree);
++		var children = ui.menu.getChildren(tree).filter(function(c) { return c.name !== 'dashboard'; });
+ 		if (children.length == 0 || level > 1)
+ 			return E([]);
+ 

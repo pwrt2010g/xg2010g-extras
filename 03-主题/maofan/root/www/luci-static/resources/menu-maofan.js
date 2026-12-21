@@ -31,7 +31,7 @@ return baseclass.extend({
 			return E([]);
 
 		var ul = E('ul', { 'class': 'tabs' });
-		var children = ui.menu.getChildren(tree);
+		var children = ui.menu.getChildren(tree).filter(function(c) { return c.name !== 'dashboard'; });
 		var activeNode = null;
 
 		children.forEach(function(child) {
@@ -64,7 +64,7 @@ return baseclass.extend({
 		if (!ul)
 			return E([]);
 
-		var children = ui.menu.getChildren(tree);
+		var children = ui.menu.getChildren(tree).filter(function(c) { return c.name !== 'dashboard'; });
 		if (children.length == 0 || level > 1)
 			return E([]);
 

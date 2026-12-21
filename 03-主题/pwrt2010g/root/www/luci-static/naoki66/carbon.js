@@ -1631,7 +1631,7 @@
 				});
 				if (!items.length) return;
 				renderedCount += items.length;
-				nav.appendChild(h('div', { class: 'cb-nav-sect', text: t(g.label) }));
+				/* 2026-12-21: section heading hidden for this theme (owner request) */
 				const listEl = h('div', { class: 'cb-nav-simple-list', 'data-menu-group': g.key });
 				items.forEach((x) => listEl.appendChild(link(x.title, x.icon, model.url(x.path), isActive(x.path), { 'data-menu-group': g.key, 'data-menu-rel': x.rel })));
 				nav.appendChild(listEl);
@@ -1667,7 +1667,7 @@
 			let openSet = {};
 			try { openSet = JSON.parse(store.get('carbon.open', '{}')) || {}; } catch (e) { openSet = {}; }
 
-			nav.appendChild(h('div', { class: 'cb-nav-sect', text: t('All settings') }));
+			/* 2026-12-21: 'All settings' section heading hidden for this theme (owner request) */
 			model.categories.forEach((cat) => {
 				if (cat.name === 'logout') return;
 				const catIcon = CATEGORY_ICON[cat.name] || pageIcon(cat.name);
