@@ -1,3 +1,4 @@
+1f632b0aced86316343d0915655ff22e  .gitattributes
 e311dd5975f40f1273f3a5362115fa7f  .reuse/dep5
 536755dee30178ecf36981d0a152a25a  01-补丁/00-README-补丁说明.md
 4e2472dea7313e0bed3d461bafca1eba  01-补丁/01-官方1203全量218/029-05-v6.19-spi-airoha-remove-unnecessary-restriction-length.patch
