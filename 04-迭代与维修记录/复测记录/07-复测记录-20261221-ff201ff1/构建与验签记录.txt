@@ -32,3 +32,18 @@ v22（20261221-ff201ff1）构建与验签记录
   两处热修文件 live+rom md5 2c2a080d… / 8ac8e342…；自检 check-20261221-ff201ff1-on-router.sh
   （24,759 B md5 03fec65c7178ec27a9b5f3558fffb808，159 项）→ RESULT: PASS=159 FAIL=0（原始输出 check-v22-result-live.txt）；
   20:51 测后复跑仍 PASS=159 FAIL=0。
+
+## 重打 v22（23:00–23:05，同版本串 20261221-ff201ff1；主题 4 文件进 rootfs）
+  改动：首版 rootfs 树仅替换 4 个主题前端文件——
+    www/luci-static/resources/menu-naoki66.js 18503 B → 18572 B 3e4bce7f7b02c78c3e8237f79dff3ade
+    www/luci-static/naoki66/carbon.js 228288 B → 228298 B fcf6754b92321ce0836d0bb5016bca18
+    www/luci-static/resources/menu-maofan.js 2921 B → 3031 B 9c3639c9c5dd811b5508ae8f0df1f77f
+    www/luci-static/naoki66/js-version 17 B → 16 B `20261221menufix` c1222dd4fb139b89dd007a5b947c8411
+  mksquashfs 参数同首版 → rootfs 43,823,104 B md5 ddd7d491ed08c90781ec671931736a41
+    sha256 212301def9bb096e700bb3058c62b588defe732a12d002c46198d247ed6d55aa；FIT crc32 0e1a7d8c / sha1 a3ceaac03e33b2d8486daa14e78a9412e2bbde04；
+    unsquashfs -ll 4046 条 / 381 软链对比首版仅上述 4 文件大小/时间差，权限属主全同。
+  mkimage -E -B 0x1000 → fwtool -I meta（与首版同一份）→ fwtool -i 回读逐字节一致；内嵌 rootfs 偏移 5,713,920 一致。
+  最终 ITB 49,538,316 B md5 33b7a39b03a151d5a00c034d3a1e8d4d sha256 523d8126f7bf60c59ae1004244ad4751d415e12f79f322f88f3ec8e06d3b57e0。
+  23:03 保留设置 sysupgrade -v 上线；主题 4 文件 live+rom 均新 md5；rpcd 热修 2c2a080d… / 8ac8e342… 保留；配置 md5 不变；
+  自检 check-20261221-ff201ff1-on-router.sh → RESULT: PASS=159 FAIL=0（原始输出 check-v22-rebuild-result-live.txt）；
+  PPE 天花板复测见同目录 PPE天花板实测.txt（重打版，23:09–23:15 有线 + WiFi）。

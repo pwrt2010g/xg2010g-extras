@@ -1,79 +1,61 @@
 SPDX-License-Identifier: CC-BY-SA-4.0
-v22（20261221-ff201ff1）PPE 天花板实测记录（有线 + WiFi 双路径）
+v22（20261221-ff201ff1）重打版 PPE 天花板实测记录（有线 + WiFi；23:09–23:15）
 ================================================
-时间：2026-12-21 20:33–20:48（GMT+8）
-现机：192.168.0.1，QWRT 20261221-ff201ff1，内核 6.18.60 #10 SMP Sun Dec 20 20:12:00 UTC 2026
-（内核/模块与 v21 逐字节相同：Image 14,088,200 B d6ee7325…、nf_flow_table.ko 58,952 B 932256a6…、dtb f8a5a3cd…）
-状态：三拨 UP（公网 IPv4 已脱敏），mwan3 6 online（wan/wan1/wan2 + 三个 _6），oc.conf 恢复 1400/performance（5d2de23f…），
-      flow_stats: hardware，bind_rate 00020002，模块 ppe_bind_rate=2，PSE_FC_CFG=0x00A102EB，PSE_SHARE_BUF_STA=0x00002F20
-测试路径：有线 en7（192.168.0.100 直连 QWRT lan2）；WiFi en0（192.168.1.181 → Archer NAT 源 192.168.0.128 → QWRT lan1）
-读点：/sys/kernel/debug/ppe/{bind,summary}、conntrack [HW_OFFLOAD]、top -b -n1、devmem
+现机：192.168.0.1，QWRT 20261221-ff201ff1（23:03 sysupgrade -v 重打版；内核 #10 SMP Sun Dec 20 20:12:00 UTC 2026）
+说明：重打版 = 首版 v22 + 4 个主题前端文件（pwrt2010g/maofan 菜单微调），内核/模块与 v21/v22 首版逐字节相同。
+      参考基线：三拨 UP（公网 IPv4 已脱敏），mwan3 6 online，oc.conf 1400/performance（5d2de23f…），PLL 实际 1400 MHz。
+      flow_stats hardware，bind_rate 00020002，PSE_FC_CFG=0x00A102EB，PSE_SHARE_BUF_STA=0x00002F20，WRED 寄存器符合。
+测试路径：有线 en7（192.168.0.100 直连 lan2）；WiFi en0（192.168.1.241 → Archer NAT 源 192.168.0.128 → lan1）
 
-一、三拨真实 IPv4 并发（6 作业：aliyun×2 huaweicloud×2 tencent×1 ustc×1，--limit-rate 3m --max-time 20）
-  作业：job1 aliyun ls-lR.gz 40,938,883 B；job2 huaweicloud ls-lR.gz 40,935,167 B；job3 tencent ls-lR.gz 40,919,725 B；
-        job4 aliyun Contents-amd64.gz 51,301,092 B；job5 huaweicloud Contents-amd64.gz 51,301,092 B；job6 ustc 403 不计。
-  1) 有线（源 .100）：5 路全 200；新建 5 条流 BND IPv4 5T（vlan=816,0）按 pppoe_sid：1ec0=3 / fd43=1 / a8b4=1（三线全覆盖）；
-     该时刻有线源 WAN BND IPv4 5T 共 11 条：1ec0=4 / fd43=3 / a8b4=4；5 条新流 ib1 均为 215102ce
-     （STATE=2 / VLAN_LAYER=1 / VPM=1 / PPPOE=1）；conntrack [HW_OFFLOAD] 27；IPv4 5T total=157 bound=42；IPv6 5T bound=9；
-     offload drops 12 类全 0。
-  2) WiFi（源 .128）：5 路全 200（同 job1–job5 大小）；该时刻 .128 源 WAN BND IPv4 5T 共 13 条：
-     1ec0=7 / a8b4=3 / fd43=3（三线全覆盖）；本次 5 条目标流（aliyun/huaweicloud/tencent:443）sid：1ec0=4 / a8b4=1，
-     ib1=215103e3；conntrack [HW_OFFLOAD] 22；IPv4 5T total=139 bound=36；IPv6 5T bound=9；offload drops 12 类全 0。
+一、三拨真实 IPv4 并发（aliyun×2 huaweicloud×2 tencent×1 + ustc 403；--limit-rate 3m --max-time 20）
+  作业：aliyun ls-lR.gz 40,930,478 B；huaweicloud ls-lR.gz 40,935,167 B；tencent ls-lR.gz 40,919,725 B；
+        aliyun Contents-amd64.gz 51,301,092 B；huaweicloud Contents-amd64.gz 51,301,092 B；ustc 403 不计。
+  有线（源 .100）：5 路全 200；新建 5 流 BND IPv4 5T（vlan=816,0）sid：b3a5=3 / 734a=1 / abd9=1（三线全覆盖）；
+     该刻有线 WAN BND 21 条：b3a5=10 / 734a=8 / abd9=3；ib1 例 215100ba（STATE=2/VLAN_LAYER=1/VPM=1/PPPOE=1）；
+     conntrack [HW_OFFLOAD] 37；IPv4 5T total=145 bound=59；IPv6 5T bound=1；offload drops 12 类全 0。
+  WiFi（源 .128）：5 路全 200；测试流 BND sid：b3a5=2 / 734a=1 / abd9=1（三线全覆盖）；
+     该刻 WiFi WAN BND 15 条：b3a5=7 / abd9=6 / 734a=2；ib1=215100d1/d0；HW_OFFLOAD 37；
+     IPv4 5T total=173 bound=70；IPv6 5T bound=0；drops 12 类全 0。
 
-二、真实 IPv6（tuna ls-lR.gz，--limit-rate 2m，curl -6）
-  1) 有线：200 / 40,935,167 B / 2,094,696 B/s / 19.54s。
-     WAN 侧 BND IPv6 5T：orig=fd00:0:0:1::1 -> 2402:f000:1:400::2:443
-       eth=00:00:5e:00:53:01->00:00:5e:00:53:03 smac=2 vlan=816,0 ib1=2b510398 pppoe_sid=1ec0；
-     LAN 回程 BND IPv6 5T：ib1=2b000398 smac=8 etype=86dd vlan=0,0；conntrack [HW_OFFLOAD]；
-     该时刻 HW=22；IPv6 5T total=18 bound=11；无 smac=0xf。
-  2) WiFi：200 / 40,941,599 B / 2,098,432 B/s / 19.51s。
-     WAN 侧：orig=fd00:0:0:1::2 -> 2402:f000:1:400::2:443 smac=2 vlan=816,0
-       ib1=2b5103b0 pppoe_sid=1ec0；LAN 回程 ib1=2b0003b0 smac=8；
-     该时刻 HW=20；IPv6 5T total=13 bound=11；无 smac=0xf。
+二、真实 IPv6（tuna ls-lR.gz，--limit-rate 2m）
+  有线（显式源 fd00:0:0:1::1，en7）：200 / 40,935,167 B / 2,100,961 B/s / 19.48s；
+     WAN BND IPv6 5T：ib1=2b51016d smac=2 vlan=816,0；LAN 回程 ib1=2b00016d smac=6；[HW_OFFLOAD] 62；
+     IPv6 5T total=41 bound=32；无 smac=0xf。
+  WiFi：本轮未测——路由器重启后 en0（Archer 侧）无全局 IPv6 地址；en7 也仅部分源地址可用（a93e:8a00:..10ab 可用，其余临时地址超时）。
+      （20:33 首版 v22 时 WiFi IPv6 曾测得 2b5103b0/2b0003b0，此限制属现网环境，与内核/PPE 无关。）
 
-三、2 层 VLAN 路由模拟（802.1ad/816 + 802.1q/100）
-  环境：pon0.816ad（802.1ad id 816）→ pon0.816ad.100（802.1q id 100）；route 10.254.98.0/24 dev pon0.816ad.100；
-        neigh 10.254.98.1 lladdr 00:00:5e:00:53:04 permanent；nft simqinq：flowtable qft{lan1,lan2,lan3,lan4,pon0} flags offload
-        + chain c1（hook forward priority filter-10）udp dport 45684 flow add @qft + fw4 临时 accept udp 45684（测后删除）。
-  （注：flow add 放 prerouting 钩子会报 Not supported，放 forward 钩子 priority -10 正常；与 v14 文档口径的差异仅在此。）
-  1) 有线（.100:53220 → 10.254.98.1:45684，150 包）：BND IPv4 5T eth=00:00:5e:00:53:01->00:00:5e:00:53:04
-     vlan=816,100 ib1=61220370；conntrack [HW_OFFLOAD] mark=16128 packets=2（慢路径仅前 2 包）；
-  2) WiFi（.128:53324 → 同上）：ib1=61220378；[HW_OFFLOAD] mark=16128；
-  offload drops 12 类全 0；ib1 高 16 位 0x6122（bit24=1）与 v19/v20 同型 → 路由 VLAN 流仍由硬件减 TTL，997-A 未影响路由流。
+三、2 层 VLAN 路由模拟（pon0.816ad 802.1ad/816 → pon0.816ad.100 802.1q/100，route 10.254.98.0/24，
+    neigh 00:00:5e:00:53:04；nft simqinq qft{lan1..4,pon0}；c1 forward priority filter-10 flow add udp 45684 + fw4 临时 accept）
+  - 有线（.100:61738 → 10.254.98.1:45684，150 包）：BND eth=00:00:5e:00:53:01->00:00:5e:00:53:04 vlan=816,100 ib1=61220180；
+    conntrack [HW_OFFLOAD] mark=256 packets=2；drops 0。
+  - WiFi（.128:62137）：ib1=6122018e；[HW_OFFLOAD] mark=16128 packets=2；drops 0。
 
-四、2 层 VLAN + macvlan 路由模拟
-  环境：p816mac0（macvlan private on pon0.816ad.100，MAC 00:00:5e:00:53:02）；route 10.254.97.0/24 dev p816mac0；
-        neigh 10.254.97.1 lladdr 00:00:5e:00:53:05 permanent；同表 c1 加 udp dport 45685 flow add @qft + fw4 临时 accept udp 45685。
-  1) 有线（.100:49375 → 10.254.97.1:45685，150 包）：eth=00:00:5e:00:53:02->00:00:5e:00:53:05 vlan=816,100 ib1=61220381；
-     [HW_OFFLOAD] mark=16128 packets=2；
-  2) WiFi（.128:52503 → 同上）：ib1=61220383；[HW_OFFLOAD] mark=16128 packets=2；
-  offload drops 12 类全 0。
+四、2 层 VLAN + macvlan（p816mac0 00:00:5e:00:53:02 on pon0.816ad.100，route 10.254.97.0/24，neigh 00:00:5e:00:53:05，udp 45685）
+  - 有线（.100:55041）：eth=00:00:5e:00:53:02->00:00:5e:00:53:05 vlan=816,100 ib1=61220182；[HW_OFFLOAD] packets=2；
+  - WiFi（.128:51159）：ib1=61220190；[HW_OFFLOAD] packets=2；drops 0。
 
 五、4 流并发 CPU / 卸载（huaweicloud ls-lR.gz ×4，--limit-rate 4m --max-time 20）
-  1) 有线：4 路全 200（4×40,935,167 B = 163,740,668 B，约 4.2 MB/s 每路，9.75s）；top 一次采样 CPU 0% usr / 4% sys / 95% idle；
-     4 条流 BND sid：1ec0=2 / fd43=1 / a8b4=1（ib1 例 21510342、21510341、21510332）；[HW_OFFLOAD] 31；
-     IPv4 5T total=175 bound=48；IPv6 5T bound=12。
-  2) WiFi：4 路全 200（4×40,935,167 B，约 4.2 MB/s 每路，9.75s）；CPU 0% usr / 2% sys / 97% idle；4 条流 sid：
-     1ec0=2 / fd43=1 / a8b4=1（ib1=21510359）；[HW_OFFLOAD] 27；IPv4 5T total=155 bound=44；IPv6 5T bound=8。
+  - 有线：4 路全 200（4×40,935,167 B，约 4.2 MB/s 每路，9.75s）；CPU 0% usr / 0% sys / 100% idle；HW_OFFLOAD 43；
+    IPv4 5T total=183 bound=71；IPv6 5T bound=7；4 条测试流 sid b3a5=2 / abd9=1 / 734a=1，ib1=215101d1；drops 0。
+  - WiFi：4 路全 200（4×40,935,167 B，约 4.2 MB/s 每路，9.75s）；CPU 2% usr / 0% sys / 97% idle；HW_OFFLOAD 54；
+    IPv4 5T total=190 bound=64；IPv6 5T bound=15；4 条测试流 sid b3a5=2 / abd9=1 / 734a=1，ib1=215101e3；drops 0。
 
-六、997-A 桥接 TTL（沿用 v21 同内核/同模块实测 + 本轮复核）
-  - v22 未重编内核与模块（Image d6ee7325…、nf_flow_table.ko 932256a6… 与 v21 一致，自检断言 PASS）。
-  - v21 现机实测结论继续有效：桥接 IPv4 有线 64→64（ICMP 引用内层 64，BND ib1=600000ce bit24=0，[HW_OFFLOAD]）、
-    桥接 IPv6 hlim 64（ib1=6a0000e4 bit24=0）、WiFi .128→lan1→lan4 入 63→出 63（ib1=6000011a）、路由流 64→63。
-  - 本轮复核路由 VLAN 流 ib1 仍为 0x6122xxxx（bit24=1：61220370/78/81/83），IPv6 路由流 ib1=0x2b51xxxx / LAN 0x2b00xxxx。
+六、997-A 桥接 TTL
+  - 内核/模块与 v21 相同（Image d6ee7325… / nf_flow_table.ko 932256a6…），v21 实测结论沿用（桥接 64→64、路由 64→63）；
+    本轮复核 2 层 VLAN 路由 ib1 仍 0x6122xxxx（bit24=1：61220180/8e/82/90）。
 
 七、全局指标 / 寄存器 / 清理
-  flow_stats: hardware；ppe0/ppe1 bind_rate=00020002；模块 ppe_bind_rate=2；offload drops 12 类全 0；
-  PSE_FC_CFG(0x1fb50098)=0x00A102EB；PSE_SHARE_BUF_STA(0x1fb50104)=0x00002F20（全空）；P6 CDM3 OQ(0x1fb50168)=0x00020000；
-  QDMA0 LAN（986-03）：0x1fb550a0=0xF00700FA、0x1fb55090/94=0x00C398A4、0x1fb54080/84=0x260D0502；WAN 0x1fb570a0=0xE00700FA；
-  /tmp/pse-buffer-guard.log 0 行（无 ≥75% 告警）；dmesg 无 oops/panic/BUG；entropy=256（自检 INFO 行）；
-  清理：临时 nft 表 simqinq 删除、fw4 forward 两条 udp 45684/45685 accept 按 handle 删除；p816mac0 / pon0.816ad.100 / pon0.816ad 删除；
-        10.254.97/98 路由、邻居、conntrack 清空；nft list tables 恢复 fw4/mwan3/dnsmasq 三张；无 816ad/p816mac 设备；
-        配置 md5 与测前一致：pon 5b347ec4… / network 8af7e00e… / firewall 97d7a37c… / mwan3 f368da76… / dhcp 0de3a35f… / oc.conf 5d2de23f…；
-        测后复跑 check-20261221-ff201ff1-on-router.sh → RESULT: PASS=159 FAIL=0；三拨在线、mwan3 6 online。
+  flow_stats hardware；ppe0/ppe1 bind_rate=00020002；offload drops 12 类全 0；
+  PSE_FC_CFG=0x00A102EB；PSE_SHARE_BUF_STA=0x00002F20；P6 CDM3 OQ=0x00020000；
+  0x1fb550a0=0xF00700FA、0x1fb55090/94=0x00C398A4、0x1fb54080/84=0x260D0502、0x1fb570a0=0xE00700FA；
+  /tmp/pse-buffer-guard.log 0 行；dmesg 无 oops/panic/BUG；entropy 256（自检 INFO）。
+  清理：simqinq 表与 fw4 两条临时 accept 规则按 handle 删除；p816mac0 / pon0.816ad.100 / pon0.816ad 删除；
+        10.254.97/98 路由/邻居/conntrack 清零；nft 恢复 fw4/mwan3/dnsmasq 三表；无 816ad/p816mac 设备；
+        配置 md5 与测前一致（pon 5b347ec4… / network 8af7e00e… / firewall 97d7a37c… / mwan3 f368da76… / dhcp 0de3a35f… / oc.conf 5d2de23f…）；
+        测后复跑 check-20261221-ff201ff1-on-router.sh → RESULT: PASS=159 FAIL=0；守卫 PLL 1400 MHz、温度 69°C。
 
 八、结论
-  v22 只修 rpcd 两处 ubus 连接泄漏，数据面与 v21 完全相同；PPE 天花板复测（有线 + WiFi 双路径）全部通过：
-  三拨 IPv4 BND 三线覆盖（有线新建 5 流 3/1/1，WiFi .128 源 13 条 7/3/3）、IPv6 5T WAN/LAN 双向 BND、2 层 VLAN 与
-  2 层 VLAN+macvlan 均 [HW_OFFLOAD] 绑定（ib1=61220370/78/81/83）、4 流并发 CPU 95%/97% idle、drops 12 类全 0、
-  bind_rate=2/2、flow_stats hardware、PSE 与 WRED 寄存器符合预期；测试后现场干净、配置与自检 159/0 一致。
+  重打 v22（仅 4 个主题前端文件变化）数据面与首版 v22/v21 完全一致；PPE 天花板（有线 + WiFi）复测全部通过：
+  三拨 IPv4 BND 三线覆盖、IPv6 5T 双向、2 层 VLAN 与 2 层 VLAN+macvlan 均 [HW_OFFLOAD]（ib1=61220180/8e/82/90）、
+  4 流并发 100%/97% idle、drops 12 类全 0、bind_rate=2/2、flow_stats hardware、PSE/WRED 寄存器符合预期；
+  测试后现场干净、配置 md5 不变、自检 159/0。

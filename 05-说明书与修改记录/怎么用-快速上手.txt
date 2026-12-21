@@ -1,14 +1,14 @@
 SPDX-License-Identifier: CC-BY-SA-4.0
 QWRT XG2010G 20261221-ff201ff1 · 怎么用（快速上手）
 固件：01-固件/pwrt2010g-XG2010G-20261221-ff201ff1-airoha-an7581-gemtek_xg2010g-ubi-squashfs-sysupgrade.itb
-MD5：aff635f41cd42dd36beb1d4e35dde37a
-SHA256：4c8f9dbade647632c8840dfe3a9d318b2c9fe54f9d8a0208f17cd6607fd37572
+MD5：33b7a39b03a151d5a00c034d3a1e8d4d
+SHA256：523d8126f7bf60c59ae1004244ad4751d415e12f79f322f88f3ec8e06d3b57e0
 大小：49,538,316 字节（内嵌 hsqs 偏移 5,713,920）
-（本版 = v22：基于 v21（20261221-ff201fe9），只修 rpcd 两处 ubus 连接泄漏；内核/模块/主题/配置/v21 全部内容保留——
+（本版 = v22 重打版：基于 v21（20261221-ff201fe9），修 rpcd 两处 ubus 连接泄漏 + 主题菜单微调 4 文件进 rootfs；内核/模块/配置/v21 全部内容保留——
  ① luci.vantage（naoki66 仪表盘轮询 wireless）每次 connect() 不释放 → 改模块级缓存连接，34345 B 2c2a080d…；
  ② ucode/luci 的 getBuiltinEthernetPorts 只 connect() 无 disconnect() → 补 ubus.disconnect()，18330 B 8ac8e342…；
  ③ 默认完全跟随 v21：默认主题 qwrt（/luci-static/design）、超频默认 1200/performance、OTA config-epoch=3 不变；
- ④ 版本标识 → 20261221-ff201ff1（5 文件 + FIT desc + fwtool meta）；内核 6.18.60 #10 SMP Sun Dec 20 20:12:00 UTC 2026 与全部模块不变；
+ ④ 版本标识 → 20261221-ff201ff1；主题前端 4 文件（仅 pwrt2010g/maofan）：menu-naoki66.js `3e4bce7f…`、carbon.js `fcf6754b…`、menu-maofan.js `9c3639c9…`、js-version `20261221menufix` `c1222dd4…`（隐藏「控制面板」，pwrt2010g 另去「常用/系统/全部设置」分节小字，Maofan 概览保留；qwrt 未动）；内核 6.18.60 #10 SMP Sun Dec 20 20:12:00 UTC 2026 与全部模块不变；
  ⑤ 其余 = v21 全部保留：997-A 桥接 TTL、986-03 WRED、三项加速默认全开、bind_rate=2、清 bit22、2 层 VLAN+macvlan+PPPoE、
     iStore 预装、NPU 八核心页、LED、ponled traffic、完整时区名、所有自建页与主题/配置）
 
@@ -18,7 +18,7 @@ SHA256：4c8f9dbade647632c8840dfe3a9d318b2c9fe54f9d8a0208f17cd6607fd37572
   2) 上传并验签：
      scp "01-固件/pwrt2010g-XG2010G-20261221-ff201ff1-airoha-an7581-gemtek_xg2010g-ubi-squashfs-sysupgrade.itb" root@192.168.0.1:/tmp/fw-ff1.itb
      ssh root@192.168.0.1 'md5sum /tmp/fw-ff1.itb; sysupgrade -T /tmp/fw-ff1.itb'
-     期望 md5=aff635f41cd42dd36beb1d4e35dde37a 且输出 Signature check OK
+     期望 md5=33b7a39b03a151d5a00c034d3a1e8d4d 且输出 Signature check OK
      （若 scp 报 sftp-server not found：cat itb | ssh root@192.168.0.1 'cat > /tmp/fw-ff1.itb'）
   3) 后台刷入（耗时约 3–4 分钟，中途别断电）：
      ssh root@192.168.0.1 'nohup sysupgrade -v /tmp/fw-ff1.itb >/tmp/sysupgrade-ff1.log 2>&1 &'
@@ -28,7 +28,7 @@ SHA256：4c8f9dbade647632c8840dfe3a9d318b2c9fe54f9d8a0208f17cd6607fd37572
   上传 06-验证脚本/check-20261221-ff201ff1-on-router.sh 到 /tmp/check.sh（ssh cat 管道或 scp）
   ssh root@192.168.0.1 'sh /tmp/check.sh'
   期望最后一行：RESULT: PASS=159 FAIL=0（159 个判定点 = v21 原 152 项全部保留 + 新增 7 项 rpcd 热修/泄漏回归检查）
-  实测（2026-12-21 20:22 保留配置刷入后）：PASS=159 FAIL=0；原始输出见 07-复测记录-20261221-ff201ff1/check-v22-result-live.txt。
+  实测（2026-12-21 重打版 23:03 保留配置刷入后）：PASS=159 FAIL=0；原始输出见 07-复测记录-20261221-ff201ff1/check-v22-rebuild-result-live.txt（首版为 check-v22-result-live.txt）。
   注：保留设置刷入后 /etc/config/luci 若同时出现 qwrt 与 Design 两个主题键，执行
      ssh root@192.168.0.1 'uci -q delete luci.themes.Design; uci -q commit luci' 即可（rootfs 默认只有 qwrt）。
 
@@ -38,6 +38,10 @@ SHA256：4c8f9dbade647632c8840dfe3a9d318b2c9fe54f9d8a0208f17cd6607fd37572
   cat /etc/openwrt_release      → DISTRIB_DESCRIPTION='QWRT XG2010G 20261221-ff201ff1'
   md5sum /rom/www/luci-static/design/js/style.js                   → 2753590ed518aefc695f13de9705c812（4446 B，含 removeMenuItems）
   md5sum /rom/lib/modules/6.18.60/nf_flow_table.ko                 → 932256a6ce815d78b14941f461cbd18a
+  md5sum /rom/www/luci-static/resources/menu-naoki66.js            → 3e4bce7f7b02c78c3e8237f79dff3ade（18572 B）
+  md5sum /rom/www/luci-static/naoki66/carbon.js                    → fcf6754b92321ce0836d0bb5016bca18（228298 B）
+  md5sum /rom/www/luci-static/resources/menu-maofan.js            → 9c3639c9c5dd811b5508ae8f0df1f77f（3031 B）
+  md5sum /rom/www/luci-static/naoki66/js-version                   → c1222dd4fb139b89dd007a5b947c8411（16 B，20261221menufix）
   grep -c 控制面板 /www/luci-static/naoki66/i18n/zh-cn.js           → 1（其它主题翻译保留，未动）
   uci show luci.themes                                             → 含 qwrt='/luci-static/design'，无 Design（若有用上面命令删）
   LuCI 左侧：qwrt 主题下不再有「常用/管理」小字与「控制面板」菜单项（顶部主页图标仍可回首首页）
