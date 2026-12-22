@@ -1,5 +1,5 @@
 208fb49fbb13a2d59656cdbed5c36daf  .gitattributes
-e311dd5975f40f1273f3a5362115fa7f  .reuse/dep5
+06ff43c18164b732e82fb20e59f9aaab  .reuse/dep5
 536755dee30178ecf36981d0a152a25a  01-补丁/00-README-补丁说明.md
 4e2472dea7313e0bed3d461bafca1eba  01-补丁/01-官方1203全量218/029-05-v6.19-spi-airoha-remove-unnecessary-restriction-length.patch
 b868b1badc2c8ba03bd846887f7cbb3e  01-补丁/01-官方1203全量218/029-06-v6.19-spi-airoha-remove-unnecessary-switch-to-non-dma-mode.patch
@@ -289,7 +289,8 @@ aa90252d8771bbed48f8f9f6df22278a  01-补丁/10-v18-v20新增补丁/本地适配�
 ca0d6688e507b5d6bd15722eba7321c5  01-补丁/10-v18-v20新增补丁/本地适配实际落地diff/v20-airoha_ppe.c-985+980+9999-23.diff
 d240a9b71f7529eeff206c5d4028f0b7  01-补丁/10-v18-v20新增补丁/本地适配实际落地diff/v20-br_device.c-9999-23-BR_FDB_LOCAL.diff
 76fe7c171f5d355ac4d8b076b8f58e34  01-补丁/10-v18-v20新增补丁/本地适配说明.md
-eea209dae139dc6f64668e2643bae0d3  01-补丁/MD5SUMS.txt
+ed3dac0bd2f0a1c70c22ec0e502da564  01-补丁/MD5SUMS.txt
+a9a0aac200d11f718eb430ca28ee9d97  01-补丁/PSE守卫-v2.3健康感知.patch
 f18e158271e5c9038b076b7718fd4567  02-自建页面/README.md
 b128b0f1181807ccbdf3aa634d45af66  02-自建页面/root/etc/init.d/airoha-overclock
 59989760b01f2eaa5e89cba30444be27  02-自建页面/root/etc/init.d/ledfx
@@ -503,6 +504,7 @@ e7062a7796ae1952e6138d344ad4d6bb  04-迭代与维修记录/Release说明/Release
 7f887c60b86b36283cb0661ee8a57c84  04-迭代与维修记录/Release说明/Release说明-20261221-ff201fe8.md
 d203b224d812f34fe87e7e745289e85b  04-迭代与维修记录/Release说明/Release说明-20261221-ff201fe9.md
 7eefd0b2229533cc5a21e9c4c0de8f71  04-迭代与维修记录/Release说明/Release说明-20261221-ff201ff1.md
+05f01025f606971a6bc8ec00c406ddb2  04-迭代与维修记录/Release说明/Release说明-20261223-ff201ff2.md
 c85dbfbacd53949c665b904f7be4cfea  04-迭代与维修记录/复测记录/07-复测记录-20261218-ff201fe3/check-fe3-PASS59.txt
 324b5a979e6bf6cbffefd3b4a4292c31  04-迭代与维修记录/复测记录/07-复测记录-20261218-ff201fe3/lan2压测汇总.txt
 49f90ab5e3fb79bc99c5fdf235fed4e9  04-迭代与维修记录/复测记录/07-复测记录-20261218-ff201fe3/stress-fe3-mac.log
@@ -528,6 +530,10 @@ abe4d13d5171e6ee53db4cd00bd5090d  04-迭代与维修记录/复测记录/07-复�
 ffdd1aee176449a3224d0713f145e060  04-迭代与维修记录/复测记录/07-复测记录-20261221-ff201ff1/check-v22-rebuild-result-live.txt
 b824ddd6124de522a91913726017a519  04-迭代与维修记录/复测记录/07-复测记录-20261221-ff201ff1/check-v22-result-live.txt
 81a52284abb2998bffdd11b329a149ce  04-迭代与维修记录/复测记录/07-复测记录-20261221-ff201ff1/构建与验签记录.txt
+7b9be3fbcae8f4b2b9591c59bcc04185  04-迭代与维修记录/复测记录/07-复测记录-20261223-ff201ff2/PPE天花板实测.txt
+05f01025f606971a6bc8ec00c406ddb2  04-迭代与维修记录/复测记录/07-复测记录-20261223-ff201ff2/Release说明-20261223-ff201ff2.md
+3cfe26dcccdc75fe6b1745c8f6340974  04-迭代与维修记录/复测记录/07-复测记录-20261223-ff201ff2/check-v23-result-live.txt
+320ed4e12694e44e767afaf4ac74c30d  04-迭代与维修记录/复测记录/07-复测记录-20261223-ff201ff2/构建与验签记录.txt
 6d41d4de7494c00c5469ba42c64d748e  04-迭代与维修记录/验证脚本/check-20261220-ff201fe4-on-router.sh
 6d41d4de7494c00c5469ba42c64d748e  04-迭代与维修记录/验证脚本/check-20261220-ff201fe5-on-router.sh
 6d41d4de7494c00c5469ba42c64d748e  04-迭代与维修记录/验证脚本/check-20261220-ff201fe6-on-router.sh
@@ -535,6 +541,7 @@ b824ddd6124de522a91913726017a519  04-迭代与维修记录/复测记录/07-复�
 6d41d4de7494c00c5469ba42c64d748e  04-迭代与维修记录/验证脚本/check-20261221-ff201fe8-on-router.sh
 6d41d4de7494c00c5469ba42c64d748e  04-迭代与维修记录/验证脚本/check-20261221-ff201fe9-on-router.sh
 14587400ff086740e13ea4b9bda4a47b  04-迭代与维修记录/验证脚本/check-20261221-ff201ff1-on-router.sh
+472d436edc67b8fbb47ffa1fcae0ebf6  04-迭代与维修记录/验证脚本/check-20261223-ff201ff2-on-router.sh
 8d9133ee7513517aa4898efb5d17aef8  05-说明书与修改记录/PPE全套说明书/PPE全套说明书-20261220-ff201fe4.md
 c048ec50c8cf3f326f1558f6f7110b5c  05-说明书与修改记录/PPE全套说明书/PPE全套说明书-20261220-ff201fe5.md
 a00ebdc7e5c44d0e7970a41c00966067  05-说明书与修改记录/PPE全套说明书/PPE全套说明书-20261220-ff201fe6.md
@@ -542,6 +549,7 @@ a00ebdc7e5c44d0e7970a41c00966067  05-说明书与修改记录/PPE全套说明书
 4d96658bce5963d586acbfee387cfa23  05-说明书与修改记录/PPE全套说明书/PPE全套说明书-20261221-ff201fe8.md
 2a1c2e32f0a40444d8beb75e3b78506d  05-说明书与修改记录/PPE全套说明书/PPE全套说明书-20261221-ff201fe9.md
 5dafa850d6e7744f4e1ebb91d8bd8a73  05-说明书与修改记录/PPE全套说明书/PPE全套说明书-20261221-ff201ff1.md
+515ee29c546ee27166b11aa37c94f6cf  05-说明书与修改记录/PSE守卫v2.3修复记录-20261223-ff201ff2.md
 afbe38c153422f8451f349e6c1a33179  05-说明书与修改记录/README.md
 e71e8ff5b20ef057d9c4922398685203  05-说明书与修改记录/修复对账报告-2026-10-30.md
 9cca6d80695cee15fd01681dc351df6e  05-说明书与修改记录/变更记录_2026-10-28.md
@@ -556,16 +564,18 @@ c6f4594f73d409038e7cf05b7bfe7402  05-说明书与修改记录/组件说明书与
 e54e73e3bc50611f8f7028b3bc820a15  06-PPE天花板/01-能力天花板总表.md
 6cd87203bb0403d6a65bf88ffcb343d8  06-PPE天花板/02-v21新补丁与提升点.md
 d50465ad55417a56ee061045db5637b0  06-PPE天花板/03-实测方法步骤.md
-6036455c6c72b10a5b011f12e76fcd0b  06-PPE天花板/README.md
+9e2c3999ab4a89a00077b9d71877a801  06-PPE天花板/README.md
 8674d0a59138552bb7721f85dea76133  06-PPE天花板/实测报告/PPE天花板实测-v18-20261220-ff201fe6.txt
 b812b1e6a5d54d84dad05ffa367b18c1  06-PPE天花板/实测报告/PPE天花板实测-v19-20261220-ff201fe7.txt
 e8909e9627dee732abea88e6148324ac  06-PPE天花板/实测报告/PPE天花板实测-v20-20261221-ff201fe8.txt
 c685999932b1abf921f94741a7d745cf  06-PPE天花板/实测报告/PPE天花板实测-v21-20261221-ff201fe9.txt
 9f44797475c793603a4ec16bac6a9c41  06-PPE天花板/实测报告/PPE天花板实测-v22-20261221-ff201ff1.txt
 abe4d13d5171e6ee53db4cd00bd5090d  06-PPE天花板/实测报告/PPE天花板实测-v22-首版-20261221-ff201ff1.txt
-718128fe32ab42b94e24a88390b28350  07-关键运行件/MD5-关键运行件.txt
+7b9be3fbcae8f4b2b9591c59bcc04185  06-PPE天花板/实测报告/PPE天花板实测-v23-20261223-ff201ff2.txt
+cece7d38094dce05ae610b2f23337cae  07-关键运行件/MD5-关键运行件.txt
 c754fbacd1939c49055d5d0561597fe9  07-关键运行件/README.md
 4323e34a75e17e7d1b741f1554478629  07-关键运行件/fw4.uc
+8bdd220886ca315ca026f0d51155be1e  07-关键运行件/pse-buffer-guard-v2.3.sh
 0376255e542035491c6972d5ce287ab5  08-历史固件-v1-v12/ASSETS-MD5SUMS.txt
 85d34de72da51e36677e157c9568f5ef  08-历史固件-v1-v12/ASSETS-SHA256SUMS.txt
 bf66eaa1c0ceaf2ded6bb6c040d14e92  08-历史固件-v1-v12/README.md
@@ -704,12 +714,12 @@ f158c76736384148042b89da2271b92e  11-截图/README.md
 57640826e852a1cd66c6adf94ca0b544  ASSETS-SHA256SUMS.txt
 b95ef22ee38af25174a5053d5d8078ea  BINARIES.md
 ccedae5ff3e25ce0f3f75916e2c558ac  LICENSE
-769ce899e1245eb8b1daab2756a6a081  README.md
+8dda2dd26415a307d67b18e25afff176  README.md
 6a5049559cc43be10cbe314a44f9c9b5  SPDX-COVERAGE.md
 c6d89442086fe29d748f6d347feb12bb  THIRD-PARTY.md
 98b39c892f780ce75527e860638fe6ff  scripts/check_cleanroom.sh
 fb77a0394f496780945c3f93f7a734b4  scripts/cleanroom.env
 bf804912283c215f5a75a17237f99b86  scripts/spdx_dep5.py
 a8fcc6bab4917ed1951c180f91a1675b  tests/contract/contract_abi.c
-9939a98711de096c75feb0c3ba619b22  tests/run_tests.sh
+886de1a339174ff3e285f348b1d50939  tests/run_tests.sh
 abfe4f65db73ebdd0171c2d15d00cd2f  tests/unit/test_ppe_ib1.c

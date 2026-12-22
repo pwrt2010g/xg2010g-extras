@@ -1,0 +1,48 @@
+SPDX-License-Identifier: CC-BY-SA-4.0
+v23（20261223-ff201ff2）构建与验签记录
+================================================
+基线：v22 最终版 20261221-ff201ff1（itb 49,538,316 B md5 33b7a39b03a151d5a00c034d3a1e8d4d sha256 523d8126f7bf60c59ae1004244ad4751d415e12f79f322f88f3ec8e06d3b57e0）
+时间：2026-12-23 03:50–03:55（GMT+8）
+
+一、内容差异（相对 v22，仅 5 个文件）
+  1) /usr/bin/pse-buffer-guard.sh：1322 B 6571667bba736972dc59a6efc94b5eeb -> 3456 B 8bdd220886ca315ca026f0d51155be1e（v2.3，权限 0755）
+  2) 版本串 20261221-ff201ff1 -> 20261223-ff201ff2（4 文件，长度不变）：
+     etc/openwrt_version 18 B afd3da2058c120f4a8a9c328b8723d7f
+     etc/openwrt_release 241 B 3e856f0d87b5b480c879ea9bbbfb79a8
+     usr/lib/os-release 766 B 0721d400455f61fae0d7caf81ea1fdbe（etc/os-release、usr/lib64/os-release 为同一文件的软链）
+     etc/banner 447 B acd104bbc40775a2bc0e60c1761d901a
+  其余：无增加、无删除；4044 条文件/目录/软链逐项对比（路径、类型、权限、大小、md5）除上述 5 个外全部一致。
+
+二、rootfs 重打
+  源：从 v22 itb 内嵌 rootfs（偏移 0x573000，43,823,104 B）解包（unsquashfs 4.5.1，-no-xattrs）得工作树；
+  替换 pse-buffer-guard.sh 并用 sed 更新版本串；还原被触碰目录的 mtime。
+  mksquashfs（zwrt-build:bookworm 4.5.1）参数与 v21/v22 相同：
+    -noappend -comp xz -b 1048576 -no-xattrs -all-root -processors 10 -p "/dev/console c 600 0 0 5 1"
+  产出 rootfs：43,823,104 B（与 v22 同大小）
+    md5    1137c29275697769577ae039b6d1ba9d
+    sha256 9513caab83846a1b21960907792ac8250445f48dde4571a452d4f705ce33ce6f
+  unsquashfs -ll：4046 条清单，dev/console c 600 0 0 5 1 保留。
+
+三、FIT 与元数据
+  内核 / dtb 直接取自 v22 itb（未重编）：
+    kernel-1 gzip 5,676,062 B 0d23ea8636d5b0d73f7214dcf4a534fa（Image 14,088,200 B d6ee7325f087baea8c2c87eaa7177517）
+    fdt-1 32,482 B f8a5a3cdd8e99426ef206455435857da
+  mkimage -E -B 0x1000（zwrt-pack:bookworm）：
+    description "QWRT XG2010G 20261223-ff201ff2 FIT"
+    rootfs-1 crc32 c3ee6eb9 / sha1 c57b0ea7149194464238d56480ebe9f35aabcafd（data-offset 0x572000，实际 hsqs 偏移 5,713,920）
+  fwtool -I 写元数据（version/revision = 20261223-ff201ff2，其余照抄 v22），fwtool -i 回读与 meta.json cmp 一致。
+  最终 ITB：49,538,316 B（与 v22 同大小）
+    md5    db18e05380ff0acbc7a7f4b68bdb063d
+    sha256 c19c62eedaaa7271a241f96d30f41a97bf1ab0c4aecba996f6de6beb209bd609
+  内嵌 rootfs 与 v23-rootfs.squashfs 逐字节一致（python 比对 True）。
+
+四、刷机与现机核验
+  2026-12-23 03:54:37 路由器 wget 下载到 /tmp/v23.itb（md5 同本地）；
+  sysupgrade -T -> Signature check OK（rc=0）；
+  03:54:50 sysupgrade -n（不保留设置空白刷入）-> 约 1 分钟 SSH 恢复，首次启动默认：
+    /etc/config/network 642 B（自动生成）、/etc/config/pon 1951 B、/etc/shadow 254 B（root 空密码）、/etc/airoha-oc.conf 默认 1200、/root 为空。
+  写入配置（恢复）：pon 7758f2eb…、network c0ebb3e5…、shadow 9139d3e1…、airoha-oc.conf 5d2de23f…（1400/performance/1200000）；
+  sync; reboot 后：三拨 pppoe-wan/wan1/wan2 UP，mwan3 6 online，PSE 守卫服务 running，PLL=1400MHz。
+  刷后默认 luci.themes.Design 旧键已 uci -q delete luci.themes.Design; uci -q commit luci。
+  自检：sh check-v23.sh -> RESULT: PASS=164 FAIL=0（v22 原 159 项全保留 + 5 项守卫断言）。
+  /etc/openwrt_version = 20261223-ff201ff2；core files md5 与预期一致；dmesg 无 oops/panic/BUG。

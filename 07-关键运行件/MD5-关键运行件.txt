@@ -10,3 +10,5 @@ MD5 (/en7581_npu_rv32.bin) = 3570aec2adad5ef5ab647316b0863bc8     (120,272 B，f
 v21（20261221-ff201fe9）变化：内核 Image 14,088,200 B md5 d6ee7325f087baea8c2c87eaa7177517（#10 SMP Dec 20 20:12:00 UTC 2026）；
 nf_flow_table.ko 重编（997-A，58,888→58,952 B）；nf_flow_table_inet.ko / nft_flow_offload.ko / macvlan.ko /
 air_en8811h.ko / fw4.uc / en7581_npu_rv32.bin 与 v20 逐字节相同（此处已更新为当前现役 v21 版本）。
+
+MD5 (/pse-buffer-guard-v2.3.sh) = 8bdd220886ca315ca026f0d51155be1e        (3,456 B，v23：健康感知守卫；路径 /usr/bin/pse-buffer-guard.sh)

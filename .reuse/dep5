@@ -21,3 +21,7 @@ License: GPL-2.0-or-later
 Files: *SUMS.txt *.log 07-关键运行件/MD5-关键运行件.txt .reuse/dep5 scripts/spdx_dep5.py
 Copyright: 2026 pwrt2010g
 License: CC-BY-SA-4.0
+
+Files: 07-关键运行件/pse-buffer-guard-v2.3.sh
+Copyright: 2026 pwrt2010g
+License: GPL-2.0-or-later

@@ -1,0 +1,75 @@
+SPDX-License-Identifier: CC-BY-SA-4.0
+v23（20261223-ff201ff2）PPE 天花板实测记录（两条有线 5G 网卡路径）
+================================================
+现机：192.168.0.1，QWRT 20261223-ff201ff2（2026-12-23 03:54 sysupgrade -n 空白刷入；配置重建后复测）
+内核：Linux 6.18.60 #10 SMP Sun Dec 20 20:12:00 UTC 2026；Image 14,088,200 B d6ee7325…；kernel-v21.gz 5,676,062 B 0d23ea86…；dtb 32,482 B f8a5a3cd…
+模块（与 v22 逐字节相同）：nf_flow_table.ko 58,952 B 932256a6…；nf_flow_table_inet.ko c1ce5ba8…；nft_flow_offload.ko a271ba8f…；macvlan.ko 164fa58e…；air_en8811h.ko 3f8f47de…
+测试路径：
+  - 路径 A（有线 5G 网卡 en7，192.168.0.100 → lan2 5G 口）
+  - 路径 B（有线 5G 网卡 en9 经二级路由 NAT：192.168.1.176 → 192.168.0.128 → lan1 10G 口）
+说明：v22 报告中 WiFi 路径为 Archer NAT 侧 .128；本轮按要求使用两块 5G 有线网卡，路径 B 同样落在 lan1，源地址与会话行为一致。
+
+一、三拨真实 IPv4 并发（5 路 × --limit-rate 3m --max-time 20；HTTP Range 206）
+  路径 A（源 .100）：5 路全 206、各 52,428,800 B（3.147–3.152 MB/s）；
+    测试流 PPE BND（5 路派生 6 条，orig=192.168.0.100，dport=443）：
+      sid 8864=2 / 0b2d=2 / c45c=2（三条 PPPoE 线全覆盖）；
+      ib1=215105fc / 215105f8 等（vlan=816,0，PPPOE=1/VPM=1/VLAN_LAYER=1）；HW_OFFLOAD 32；
+      IPv4 5T total=164 bound=53；IPv6 5T total=4 bound=4；offload drops 12 类全 0。
+  路径 B（源经二级路由 NAT 后 .128）：5 路按限速下载各 ~3.15 MB/s；
+     BND orig=192.168.0.128 dport=443 16 条（含二级路由正常流量）；本轮测试目的地址对应条目 ib1=21510613，
+      sid 8864 / 0b2d / c45c 三条全覆盖；HW_OFFLOAD 41；IPv4 5T total=155 bound=67；IPv6 5T total=13 bound=8；drops 0。
+
+二、真实 IPv6（tuna ubuntu/ls-lR.gz，--limit-rate 2m）
+  路径 A（显式源 fd00:1234:5678:9abc:...:99c9，en7）：HTTP 200 / 41,122,631 B / 2,102,939 B/s / 19.55 s；
+     BND IPv6 5T：WAN 向 orig=…:55074->tuna:443 eth=02:00:5e:ad:55:88->60:f1:8a:59:27:d4 smac=11 vlan=816,0 ib1=2b510718；
+     LAN 回程 ib1=2b000718 smac=9 vlan=0,0；HW_OFFLOAD 37；IPv6 5T total=12 bound=10；drops 0。
+  路径 B（en9 源 fd00:1234:5678:9abc:c9b:…:85d5）：ICMPv6 可达（阿里 2400:3200::1 与 tuna 2402:f000:1:400::2 均 5–28 ms），
+     但经二级路由的 TCP/TLS 下载 30 s 超时、未建立（IPv6 5T 未出现测试流）；属二级路由 IPv6 TCP 转发环境限制，
+     与 v22 WiFi IPv6 未测同类，非本版改动引入（内核/模块/网络配置与 v22 相同）。
+
+三、2 层 VLAN 路由模拟（pon0.816ad 802.1ad/816 → pon0.816ad.100 802.1q/100，route 10.254.98.0/24，neigh 02:00:5e:ad:00:02；
+    nft simqinq flowtable qft{lan1..4,pon0} flags offload；c1 forward priority -10 flow add udp 45684；fw4 临时 accept）
+  - 路径 A（.100 → 10.254.98.1:45684）：BND IPv4 5T orig=192.168.0.100:55471->10.254.98.1:45684
+      eth=02:00:5e:ad:55:99->02:00:5e:ad:00:02 vlan=816,100 ib1=612207b0；[HW_OFFLOAD] mark=16128；drops 0。
+  - 路径 B（.128 → 10.254.98.1:45684）：BND orig=192.168.0.128:63977->10.254.98.1:45684
+      eth=02:00:5e:ad:55:99->02:00:5e:ad:00:02 vlan=816,100 ib1=612207be；[HW_OFFLOAD] mark=16128；drops 0。
+  - ib1=6122xxxx：VLAN_LAYER=2 / VPM=2，且 bit24=1（997-A 路由流不变）；内层 816,100 双标签正确。
+
+四、2 层 VLAN + macvlan（p816mac0 macvlan private，MAC 02:00:5e:ad:55:85，route 10.254.97.0/24，neigh 02:00:5e:ad:00:03，udp 45685）
+  - 路径 A（.100 -> 10.254.97.1:45685）：BND orig=192.168.0.100:61730->10.254.97.1:45685
+      eth=02:00:5e:ad:55:85->02:00:5e:ad:00:03 vlan=816,100 ib1=612207ca；HW_OFFLOAD mark=768；drops 0。
+  - 路径 B（.128 -> 10.254.97.1:45685）：BND orig=192.168.0.128:63549->10.254.97.1:45685
+      eth=02:00:5e:ad:55:85->02:00:5e:ad:00:03 vlan=816,100 ib1=612207cb；HW_OFFLOAD mark=16128；drops 0。
+
+五、4 流并发 CPU / 卸载（4 个不同源 --limit-rate 4m --max-time 20，40 MiB/MiB Range）
+  - 路径 A（.100）：4 路全 206、各 52,428,800 B、12.49 s；测试流 BND 4 条；CPU 空闲 90.2%（7 s 窗口）；
+      HW_OFFLOAD 62 -> 68；IPv4 5T total=242 bound=89；drops 0。
+  - 路径 B（.176 经 NAT .128）：3 路满 52,428,800 B + 1 路 20,872,064 B（20 s 超时，源端较慢）；测试流 BND 4 条；
+      CPU 空闲 89.3%；HW_OFFLOAD 75 -> 77；drops 0。
+
+六、997-A 桥接 TTL / 路由 TTL
+  - 内核、nf_flow_table.ko（932256a6…）、配置与 v22/v21 逐字节相同，沿 v21 实测结论：桥接 64->64（不减），路由 64->63（减 1）；
+    本轮复核 2 层 VLAN 路由 ib1=612207b0/be/ca/cb（0x6122xxxx，bit24=1，路由流仍按 TTL 递减处理）。
+  - 桥接 PPE 表项 bit24 清零逻辑未改（997-A 同一模块）；未改动任何 TTL 相关代码。
+
+七、三项加速开关 / 全局寄存器
+  - firewall: flow_offloading=1, flow_offloading_hw=1（fullcone=1/fullcone6=0 原样）
+  - onu-internet: offload=1（enabled=0/mode=bridge/transparent tag 原样）
+  - 6 个 bridge-nf sysctl 全 1：call-iptables / call-ip6tables / call-arptables / filter-pppoe-tagged / filter-vlan-tagged / pass-vlan-input-dev
+  - flow_stats: hardware；ppe0/ppe1 bind_rate=00020002；offload drops 12 类全 0
+  - PSE_FC_CFG=0x00A102EB；PSE_SHARE_BUF_STA=0x00002F20；P6 CDM3 OQ=0x00020000
+  - WRED: 0x1fb550a0=0xF00700FA, 0x1fb55090/94=0x00C398A4, 0x1fb54080/84=0x260D0502, 0x1fb570a0=0xE00700FA
+  - dmesg 无 oops/panic/BUG；entropy 256；温度正常（OC 1400 MHz 守护运行）
+
+八、清理与收尾
+  - nft: 删除 fw4 forward 临时 accept（handle 803/804）与 simqinq 表；flowtable 临时对象随表删除。
+  - 设备/路由/邻居：删除 p816mac0、pon0.816ad.100、pon0.816ad；10.254.97/98 路由与邻居随之消失；
+    conntrack 测试条目已删；nft 表恢复 fw4/mwan3/dnsmasq 三表。
+  - 测后自检：check-20261223-ff201ff2-on-router.sh -> RESULT: PASS=164 FAIL=0。
+  - 配置 md5 未变：pon 7758f2eb… / network c0ebb3e5… / firewall 2ad747eb… / mwan3 f368da76… / oc.conf 5d2de23f… / shadow 9139d3e1…。
+
+九、结论
+  v23（仅 PSE 守卫脚本 v2.3 + 版本串 5 文件差异）PPE 数据面与 v22 一致：
+  三拨 IPv4 BND 三线全覆盖（两种路径）、IPv6 5T 双向硬件卸载（路径 A 实测；路径 B 受二级路由 IPv6 TCP 环境限制）、
+  2 层 VLAN 与 2 层 VLAN+macvlan 均 [HW_OFFLOAD]（ib1=612207b0/be/ca/cb）、4 流并发 CPU 空闲约 90%、drops 12 类全 0、
+  bind_rate=2/2、flow_stats hardware、加速开关全开、PSE/WRED 寄存器符合；测试现场干净，配置未变，自检 164/0。
